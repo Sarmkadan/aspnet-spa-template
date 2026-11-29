@@ -23,6 +23,8 @@
     <!-- Exclude the test and benchmark project subtrees from the SDK's default **/*.cs glob. -->
     <Compile Remove="tests/**" />
     <Compile Remove="benchmarks/**" />
+    <Content Remove="tests/**;benchmarks/**" />
+    <None Remove="tests/**;benchmarks/**" />
   </ItemGroup>
 
   <ItemGroup>
