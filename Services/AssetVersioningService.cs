@@ -35,7 +35,11 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
     private readonly ILogger<AssetVersioningService> _logger;
     private readonly ConcurrentDictionary<string, string> _manifest = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Channel<string>> _subscribers = new();
+    private readonly Channel<string> _changedFiles = Channel.CreateUnbounded<string>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private FileSystemWatcher? _watcher;
+    private CancellationTokenSource? _pumpCts;
+    private Task? _pump;
 
     /// <summary>Initializes the service with the web hosting environment and a logger.</summary>
     public AssetVersioningService(IWebHostEnvironment environment, ILogger<AssetVersioningService> logger)
@@ -85,6 +89,9 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
             return;
 
+        _pumpCts = new CancellationTokenSource();
+        _pump = ProcessChangesAsync(_pumpCts.Token);
+
         _watcher = new FileSystemWatcher(root)
         {
             IncludeSubdirectories = true,
@@ -100,14 +107,16 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
     }
 
     /// <summary>Stops the watcher and completes all active subscriber channels.</summary>
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         _watcher?.Dispose();
 
+        _pumpCts?.Cancel();
+        if (_pump is not null)
+            await _pump.WaitAsync(cancellationToken);
+
         foreach (var (_, ch) in _subscribers)
             ch.Writer.TryComplete();
-
-        return Task.CompletedTask;
     }
 
     private async Task BuildManifestAsync(CancellationToken cancellationToken)
@@ -139,32 +148,65 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
         _logger.LogDebug("Asset manifest ready: {Count} entries", _manifest.Count);
     }
 
-    private async void OnFileChanged(object sender, FileSystemEventArgs e)
+    private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
         if (!WatchedExtensions.Contains(Path.GetExtension(e.FullPath), StringComparer.OrdinalIgnoreCase))
             return;
 
+        _changedFiles.Writer.TryWrite(e.FullPath);
+    }
+
+    /// <summary>
+    /// Consumes raw file-system events. Each wake-up waits out the debounce window, drains
+    /// everything queued meanwhile, and processes each distinct path once.
+    /// </summary>
+    private async Task ProcessChangesAsync(CancellationToken cancellationToken)
+    {
+        var reader = _changedFiles.Reader;
+
         try
         {
-            await Task.Delay(120); // absorb rapid successive saves
+            await foreach (var first in reader.ReadAllAsync(cancellationToken))
+            {
+                await Task.Delay(120, cancellationToken); // absorb rapid successive saves
 
-            var hash = await ComputeHashAsync(e.FullPath, CancellationToken.None);
-            var root = _environment.WebRootPath;
-            var key = "/" + Path.GetRelativePath(root, e.FullPath).Replace('\\', '/');
+                var batch = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { first };
+                while (reader.TryRead(out var next))
+                    batch.Add(next);
 
-            if (_manifest.TryGetValue(key, out var current) && current == hash)
-                return; // content unchanged — skip broadcast
-
-            _manifest[key] = hash;
-            _logger.LogDebug("Asset updated: {Path} ({Hash})", key, hash);
-
-            foreach (var (_, ch) in _subscribers)
-                await ch.Writer.WriteAsync(key);
+                foreach (var fullPath in batch)
+                {
+                    try
+                    {
+                        await ApplyChangeAsync(fullPath, cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(ex, "Error processing change for {File}", fullPath);
+                    }
+                }
+            }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Error processing change for {File}", e.FullPath);
+            // Shutdown requested via StopAsync.
         }
+    }
+
+    private async Task ApplyChangeAsync(string fullPath, CancellationToken cancellationToken)
+    {
+        var hash = await ComputeHashAsync(fullPath, cancellationToken);
+        var root = _environment.WebRootPath;
+        var key = "/" + Path.GetRelativePath(root, fullPath).Replace('\\', '/');
+
+        if (_manifest.TryGetValue(key, out var current) && current == hash)
+            return; // content unchanged — skip broadcast
+
+        _manifest[key] = hash;
+        _logger.LogDebug("Asset updated: {Path} ({Hash})", key, hash);
+
+        foreach (var (_, ch) in _subscribers)
+            ch.Writer.TryWrite(key);
     }
 
     private static async Task<string> ComputeHashAsync(string path, CancellationToken cancellationToken)
@@ -175,5 +217,9 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
     }
 
     /// <inheritdoc/>
-    public void Dispose() => _watcher?.Dispose();
+    public void Dispose()
+    {
+        _watcher?.Dispose();
+        _pumpCts?.Dispose();
+    }
 }
