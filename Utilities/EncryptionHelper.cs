@@ -20,18 +20,22 @@ public static class EncryptionHelper
     /// Generates a cryptographically secure random string of specified length.
     /// Used for tokens, API keys, session IDs.
     /// </summary>
+    /// <param name="length">Number of characters to generate; must be greater than zero.</param>
+    /// <returns>A string of exactly <paramref name="length"/> characters drawn from [A-Za-z0-9] with uniform distribution.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="length"/> is zero or negative.</exception>
     public static string GenerateRandomString(int length = 32)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        var random = new Random();
-        var result = new StringBuilder();
+        var result = new char[length];
 
         for (int i = 0; i < length; i++)
         {
-            result.Append(chars[random.Next(chars.Length)]);
+            result[i] = chars[RandomNumberGenerator.GetInt32(chars.Length)];
         }
 
-        return result.ToString();
+        return new string(result);
     }
 
     /// <summary>

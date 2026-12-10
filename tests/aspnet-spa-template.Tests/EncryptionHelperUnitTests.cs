@@ -53,6 +53,49 @@ public sealed class EncryptionHelperUnitTests
     }
 
     /// <summary>
+    /// Tests that <see cref="EncryptionHelper.GenerateRandomString"/> only emits characters from the [A-Za-z0-9] alphabet.
+    /// </summary>
+    [Fact]
+    public void GenerateRandomString_WithDefaultAlphabet_ContainsOnlyAlphanumericCharacters()
+    {
+        // Act
+        var result = EncryptionHelper.GenerateRandomString(256);
+
+        // Assert
+        result.Should().MatchRegex("^[A-Za-z0-9]+$");
+    }
+
+    /// <summary>
+    /// Tests that 1,000 strings produced by <see cref="EncryptionHelper.GenerateRandomString"/> are all distinct.
+    /// </summary>
+    [Fact]
+    public void GenerateRandomString_CalledManyTimes_ProducesDistinctValues()
+    {
+        // Act
+        var results = Enumerable.Range(0, 1000)
+            .Select(_ => EncryptionHelper.GenerateRandomString(32))
+            .ToList();
+
+        // Assert
+        results.Distinct().Should().HaveCount(1000);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="EncryptionHelper.GenerateRandomString"/> throws ArgumentOutOfRangeException for non-positive lengths.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void GenerateRandomString_WithNonPositiveLength_ThrowsArgumentOutOfRangeException(int length)
+    {
+        // Act
+        var act = () => EncryptionHelper.GenerateRandomString(length);
+
+        // Assert
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>
     /// Tests that <see cref="EncryptionHelper.GenerateRandomBytes"/> generates byte array of specified length.
     /// </summary>
     [Fact]

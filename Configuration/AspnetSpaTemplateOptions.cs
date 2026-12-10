@@ -30,7 +30,7 @@ public class AspnetSpaTemplateOptions
 
     public override string ToString()
     {
-        return $"AspnetSpaTemplateOptions {{ JwtSecret = {JwtSecret}, JwtExpiration = {JwtExpiration}, Environment = {Environment}, RequestLogging = {RequestLogging}, Webhooks = {Webhooks}, Enabled = {RequestLogging?.Enabled} }}";
+        return $"AspnetSpaTemplateOptions {{ JwtSecret = {SecretRedactor.Redact(JwtSecret)}, JwtExpiration = {JwtExpiration}, Environment = {Environment}, RequestLogging = {RequestLogging}, Webhooks = {Webhooks}, Enabled = {RequestLogging?.Enabled} }}";
     }
 }
 
@@ -62,4 +62,23 @@ public class WebhookOptions
 
     [Required]
     public string ShippingProviderSecret { get; set; } = string.Empty;
+
+    public override string ToString()
+    {
+        return $"WebhookOptions {{ PaymentProviderSecret = {SecretRedactor.Redact(PaymentProviderSecret)}, EmailServiceSecret = {SecretRedactor.Redact(EmailServiceSecret)}, ShippingProviderSecret = {SecretRedactor.Redact(ShippingProviderSecret)} }}";
+    }
+}
+
+/// <summary>
+/// Formats secret values for diagnostic output without revealing them.
+/// </summary>
+internal static class SecretRedactor
+{
+    /// <summary>
+    /// Returns "[REDACTED]" for a non-empty value and "(not set)" for a null or empty one.
+    /// </summary>
+    internal static string Redact(string? value)
+    {
+        return string.IsNullOrEmpty(value) ? "(not set)" : "[REDACTED]";
+    }
 }
