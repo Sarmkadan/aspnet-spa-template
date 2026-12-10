@@ -16,6 +16,8 @@ namespace AspNetSpaTemplate.Controllers;
 /// </summary>
 public sealed class OrdersController : ApiControllerBase
 {
+    private const int MaxIdempotencyKeyLength = 128;
+
     private readonly OrderService _orderService;
     private readonly ICacheService _cacheService;
 
@@ -52,28 +54,29 @@ public sealed class OrdersController : ApiControllerBase
             ? keyHeader.ToString()
             : null;
 
-        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
         {
-            // Idempotency key provided - check cache for existing response
-            var cacheKey = $"idempotency:order:{userId}:{idempotencyKey}";
-            var cachedResponse = await _cacheService.GetAsync<OrderResponse>(cacheKey);
-
-            if (cachedResponse != null)
-            {
-                return ApiSuccess(cachedResponse, "Order created successfully (idempotent)", StatusCodes.Status201Created);
-            }
+            var newOrder = await _orderService.CreateOrderAsync(userId, request);
+            return ApiSuccess(newOrder, "Order created successfully", StatusCodes.Status201Created);
         }
 
-        var order = await _orderService.CreateOrderAsync(userId, request);
+        if (idempotencyKey.Length > MaxIdempotencyKeyLength)
+            return ApiError($"Idempotency-Key must be at most {MaxIdempotencyKeyLength} characters.", "INVALID_IDEMPOTENCY_KEY", StatusCodes.Status400BadRequest);
 
-        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        // GetOrSetAsync serialises creation per cache key: concurrent requests with the same key
+        // wait for the first one and receive its result. A throwing factory is not cached.
+        var created = false;
+        var cacheKey = $"idempotency:order:{userId}:{idempotencyKey}";
+        var order = await _cacheService.GetOrSetAsync(cacheKey, async () =>
         {
-            // Store response snapshot with 24h TTL
-            var cacheKey = $"idempotency:order:{userId}:{idempotencyKey}";
-            await _cacheService.SetAsync(cacheKey, order, TimeSpan.FromHours(24));
-        }
+            var result = await _orderService.CreateOrderAsync(userId, request);
+            created = true;
+            return result;
+        }, TimeSpan.FromHours(24));
 
-        return ApiSuccess(order, "Order created successfully", StatusCodes.Status201Created);
+        return created
+            ? ApiSuccess(order, "Order created successfully", StatusCodes.Status201Created)
+            : ApiSuccess(order, "Order created successfully (idempotent)", StatusCodes.Status201Created);
     }
 
     [HttpPut("{id:int}/status")]
