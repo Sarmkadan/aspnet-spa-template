@@ -22,7 +22,8 @@ public class UserRepository : RepositoryBase<User>
     public virtual async Task<User?> GetByEmailAsync(string email)
     {
         ArgumentException.ThrowIfNullOrEmpty(email);
-        return await DbSet.FirstOrDefaultAsync(u => u.Email.ToLower() == email.ToLower());
+        var normalizedEmail = email.ToLower();
+        return await DbSet.FirstOrDefaultAsync(u => u.Email == normalizedEmail);
     }
 
     public virtual async Task<IEnumerable<User>> GetActiveUsersAsync()
@@ -65,7 +66,8 @@ public class UserRepository : RepositoryBase<User>
     public virtual async Task<bool> EmailExistsAsync(string email)
     {
         ArgumentException.ThrowIfNullOrEmpty(email);
-        return await DbSet.AnyAsync(u => u.Email.ToLower() == email.ToLower() && u.DeletedAt == null);
+        var normalizedEmail = email.ToLower();
+        return await DbSet.AnyAsync(u => u.Email == normalizedEmail && u.DeletedAt == null);
     }
 
     public virtual async Task<User?> GetByIdAsync(int id)
