@@ -74,7 +74,7 @@ public sealed class WebhookHandler
             // Route webhook to appropriate handler
             return await RouteWebhookAsync(provider, webhookData);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException { InnerException: JsonException })
         {
             _logger.LogError(ex, "JSON parsing error for webhook from {Provider}", provider);
             throw new ExternalApiException(provider, $"Invalid JSON payload from {provider}")
