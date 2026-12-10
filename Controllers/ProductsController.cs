@@ -253,7 +253,6 @@ public sealed class ProductsController : ApiControllerBase
         });
     }
 
-
     [HttpPost]
     [ProducesResponseType(typeof(ProductResponse), StatusCodes.Status201Created)]
     public async Task<IActionResult> CreateProduct([FromBody] CreateProductRequest request)
