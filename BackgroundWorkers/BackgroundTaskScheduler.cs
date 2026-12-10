@@ -19,7 +19,10 @@ namespace AspNetSpaTemplate.BackgroundWorkers;
 public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
 {
     public override string ToString() => $"BackgroundTaskScheduler {{ TaskName = null, IsRunning = false, LastExecutedAt = null, NextExecutionAt = null, LastExecutionDuration = null, ExecutionCount = 0 }}";
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(30);
+    private readonly object _lock = new();
     private readonly List<IBackgroundTask> _tasks = new();
+    private readonly List<Task> _executions = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundTaskState> _taskStates = new();
     private readonly ILogger<BackgroundTaskScheduler> _logger;
     private CancellationTokenSource? _cancellationTokenSource;
@@ -52,8 +55,14 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
         if (task is null)
             throw new ArgumentNullException(nameof(task));
 
-        _tasks.Add(task);
-        _taskStates[task.TaskName] = new BackgroundTaskState { TaskName = task.TaskName };
+        lock (_lock)
+        {
+            if (!_taskStates.TryAdd(task.TaskName, new BackgroundTaskState { TaskName = task.TaskName }))
+                throw new InvalidOperationException($"A background task named '{task.TaskName}' is already registered.");
+
+            _tasks.Add(task);
+        }
+
         _logger.LogInformation($"Registered background task: {task.TaskName}");
     }
 
@@ -73,7 +82,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
             throw new InvalidOperationException("Scheduler is already running");
 
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _logger.LogInformation($"Starting background task scheduler with {_tasks.Count} tasks");
+        _logger.LogInformation($"Starting background task scheduler with {GetTasksSnapshot().Length} tasks");
 
         _schedulerTask = RunSchedulerAsync(_cancellationTokenSource.Token);
         await Task.CompletedTask;
@@ -102,6 +111,20 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
                 // Expected when cancellation is requested
             }
         }
+
+        // Give in-flight executions a bounded window to observe cancellation and finish.
+        Task[] executions;
+        lock (_lock)
+        {
+            executions = _executions.ToArray();
+        }
+
+        if (executions.Length == 0)
+            return;
+
+        var all = Task.WhenAll(executions);
+        if (await Task.WhenAny(all, Task.Delay(ShutdownTimeout)) != all)
+            _logger.LogWarning($"Background task executions did not finish within {ShutdownTimeout.TotalSeconds:F0}s during shutdown");
     }
 
     /// <summary>
@@ -141,12 +164,32 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
     {
         ArgumentNullException.ThrowIfNull(taskName);
 
-        var task = _tasks.FirstOrDefault(t => t.TaskName == taskName);
+        var task = GetTasksSnapshot().FirstOrDefault(t => t.TaskName == taskName);
         if (task is null)
             throw new KeyNotFoundException($"Task not found: {taskName}");
 
         _logger.LogInformation($"Manually triggering task: {taskName}");
-        await ExecuteTaskAsync(task, _cancellationTokenSource?.Token ?? CancellationToken.None);
+        var execution = ExecuteTaskAsync(task, _cancellationTokenSource?.Token ?? CancellationToken.None);
+        TrackExecution(execution);
+        await execution;
+    }
+
+    private IBackgroundTask[] GetTasksSnapshot()
+    {
+        lock (_lock)
+        {
+            return _tasks.ToArray();
+        }
+    }
+
+    private void TrackExecution(Task execution)
+    {
+        lock (_lock)
+        {
+            // Drop finished executions so the list only holds work that StopAsync may need to wait for.
+            _executions.RemoveAll(t => t.IsCompleted);
+            _executions.Add(execution);
+        }
     }
 
     private async Task RunSchedulerAsync(CancellationToken cancellationToken)
@@ -155,7 +198,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
         {
             try
             {
-                foreach (var task in _tasks)
+                foreach (var task in GetTasksSnapshot())
                 {
                     // Skip tasks that don't have interval (one-time tasks)
                     if (task.ExecutionInterval is null)
@@ -168,7 +211,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
                     if (state.NextExecutionAt is null || state.NextExecutionAt <= now)
                     {
                         // Execute without blocking scheduler
-                        _ = ExecuteTaskAsync(task, cancellationToken);
+                        TrackExecution(ExecuteTaskAsync(task, cancellationToken));
                     }
                 }
 
@@ -206,14 +249,19 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
             var duration = DateTime.UtcNow - startTime;
             state.LastExecutedAt = startTime;
             state.LastExecutionDuration = duration;
-            state.ExecutionCount++;
+            Interlocked.Increment(ref state.ExecutionCount);
             state.LastError = null;
 
             _logger.LogInformation($"Background task completed: {task.TaskName} (duration: {duration.TotalSeconds:F1}s)");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stopped by scheduler shutdown or a cancelled trigger: not a failure, counters stay unchanged.
+            _logger.LogInformation($"Background task cancelled: {task.TaskName}");
+        }
         catch (Exception ex)
         {
-            state.FailureCount++;
+            Interlocked.Increment(ref state.FailureCount);
             state.LastError = ex.Message;
             _logger.LogError(ex, $"Error executing background task: {task.TaskName}");
         }
@@ -258,8 +306,8 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IDisposable
         public DateTime? LastExecutedAt { get; set; }
         public DateTime? NextExecutionAt { get; set; }
         public TimeSpan? LastExecutionDuration { get; set; }
-        public int ExecutionCount { get; set; }
-        public int FailureCount { get; set; }
+        public int ExecutionCount;
+        public int FailureCount;
         public string? LastError { get; set; }
     }
 }
@@ -307,6 +355,7 @@ public static class BackgroundTaskExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddSingleton<T>();
+        services.AddSingleton<IBackgroundTask>(sp => sp.GetRequiredService<T>());
         return services;
     }
 
@@ -339,7 +388,7 @@ public static class BackgroundTaskExtensions
 
         // Stop scheduler on app shutdown
         appLifetime.ApplicationStopping.Register(() => {
-            _ = Task.Run(async () => await scheduler.StopAsync());
+            scheduler.StopAsync().GetAwaiter().GetResult();
         });
 
         return app;
