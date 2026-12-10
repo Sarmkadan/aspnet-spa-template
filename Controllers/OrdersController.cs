@@ -29,7 +29,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(OrderResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetOrder(int id)
     {
-        var order = await _orderService.GetOrderByIdAsync(id);
+        if (!IsAuthenticated)
+            return Unauthorized();
+
+        var order = await _orderService.GetOrderForUserAsync(id, GetUserId());
         return ApiSuccess(order);
     }
 
@@ -77,6 +80,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(OrderResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> UpdateOrderStatus(int id, [FromBody] UpdateOrderStatusRequest request)
     {
+        // TODO: restrict to an admin policy once roles exist; any authenticated user can currently change any order.
+        if (!IsAuthenticated)
+            return Unauthorized();
+
         var order = await _orderService.UpdateOrderStatusAsync(id, request);
         return ApiSuccess(order, "Order status updated successfully");
     }
@@ -85,6 +92,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(OrderResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> ApplyDiscount(int id, [FromBody] ApplyDiscountRequest request)
     {
+        // TODO: restrict to an admin policy once roles exist; any authenticated user can currently discount any order.
+        if (!IsAuthenticated)
+            return Unauthorized();
+
         var order = await _orderService.ApplyDiscountAsync(id, request);
         return ApiSuccess(order, "Discount applied successfully");
     }
@@ -93,6 +104,12 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(List<OrderResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetUserOrders(int userId, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 10)
     {
+        if (!IsAuthenticated)
+            return Unauthorized();
+
+        if (userId != GetUserId())
+            return Forbid();
+
         var orders = await _orderService.GetUserOrdersAsync(userId, pageNumber, pageSize);
         return ApiSuccess(orders);
     }
@@ -113,6 +130,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(List<OrderResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetPendingOrders()
     {
+        // TODO: restrict to an admin policy once roles exist.
+        if (!IsAuthenticated)
+            return Unauthorized();
+
         var orders = await _orderService.GetPendingOrdersAsync();
         return ApiSuccess(orders);
     }
@@ -134,10 +155,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(List<StatusHistoryResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetOrderStatusHistory(int id)
     {
-        var order = await _orderService.GetOrderByIdAsync(id);
-        if (order == null)
-            return NotFound();
+        if (!IsAuthenticated)
+            return Unauthorized();
 
+        var order = await _orderService.GetOrderForUserAsync(id, GetUserId());
         return ApiSuccess(order.StatusHistory);
     }
 
@@ -145,6 +166,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(decimal), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetTotalRevenue([FromQuery] int? days = null)
     {
+        // TODO: restrict to an admin policy once roles exist.
+        if (!IsAuthenticated)
+            return Unauthorized();
+
         decimal revenue = days.HasValue
             ? await _orderService.GetTotalRevenueAsync(days.Value)
             : await _orderService.GetTotalRevenueAsync();
@@ -156,6 +181,10 @@ public sealed class OrdersController : ApiControllerBase
     [ProducesResponseType(typeof(OrderStatsResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetOrderStats([FromQuery] int? days = null)
     {
+        // TODO: restrict to an admin policy once roles exist.
+        if (!IsAuthenticated)
+            return Unauthorized();
+
         var stats = await _orderService.GetOrderStatsAsync(days);
         return ApiSuccess(stats);
     }

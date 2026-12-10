@@ -68,6 +68,27 @@ public class OrderService
     }
 
     /// <summary>
+    /// Gets an order by its ID, only if it belongs to the given user.
+    /// </summary>
+    /// <param name="id">The order ID.</param>
+    /// <param name="userId">The ID of the user requesting the order.</param>
+    /// <returns>The order response.</returns>
+    /// <exception cref="NotFoundException">Thrown when the order does not exist or belongs to another user. Both cases are reported the same way so order existence is not leaked.</exception>
+    public async Task<OrderResponse> GetOrderForUserAsync(int id, int userId)
+    {
+        _logger.LogDebug("Getting order {OrderId} for user {UserId}", id, userId);
+
+        var order = await _orderRepository.GetByIdAsync(id);
+        if (order is null || order.UserId != userId)
+        {
+            _logger.LogWarning("Order {OrderId} not found for user {UserId}", id, userId);
+            throw new NotFoundException("Order", id);
+        }
+
+        return MapToResponse(order);
+    }
+
+    /// <summary>
     /// Creates a new order.
     /// </summary>
     /// <param name="userId">The user ID.</param>
