@@ -19,14 +19,16 @@ public sealed class SyncQueueService : ISyncQueueService, IDisposable
 {
     private static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(72);
     private static readonly int DefaultCapacity = 10_000;
+    private static readonly TimeSpan EvictionInterval = TimeSpan.FromSeconds(60);
 
     private readonly ConcurrentDictionary<int, SyncQueueEntry> _store = new();
-    private readonly ConcurrentDictionary<string, int> _idempotency = new();
+    private readonly ConcurrentDictionary<(int UserId, string ClientRequestId), int> _idempotency = new();
     private readonly ILogger<SyncQueueService> _logger;
     private readonly Channel<int> _completionChannel;
     private readonly CancellationTokenSource _cts = new();
     private int _completionQueueDepth;
     private int _sequence;
+    private DateTime _lastEvictionUtc;
     private volatile bool _disposed;
 
     /// <summary>Initialises the service with a logger.</summary>
@@ -99,37 +101,48 @@ public sealed class SyncQueueService : ISyncQueueService, IDisposable
 
         _logger.LogInformation("Enqueue called for user={UserId} path={RelativePath}", userId, relativePath);
 
-        // Idempotency: return the existing id if we've already seen this client key.
-        if (_idempotency.TryGetValue(clientRequestId, out var existingId))
+        int id;
+        bool replayed;
+
+        // The idempotency lookup and the insert share one lock so that concurrent calls with the same
+        // (userId, clientRequestId) cannot both miss the lookup and create two entries.
+        lock (_store)
+        {
+            // Evict first so an expired key cannot be replayed.
+            EvictIfDue();
+
+            if (_idempotency.TryGetValue((userId, clientRequestId), out var existingId))
+            {
+                id = existingId;
+                replayed = true;
+            }
+            else
+            {
+                replayed = false;
+                id = Interlocked.Increment(ref _sequence);
+                _store[id] = new SyncQueueEntry
+                {
+                    Id = id,
+                    UserId = userId,
+                    ClientRequestId = clientRequestId,
+                    Method = method.ToUpperInvariant(),
+                    RelativePath = relativePath,
+                    BodyJson = bodyJson,
+                    Status = SyncEntryStatus.Pending,
+                    QueuedAt = DateTime.UtcNow
+                };
+                _idempotency[(userId, clientRequestId)] = id;
+            }
+        }
+
+        if (replayed)
         {
             _logger.LogInformation(
                 "Idempotent sync enqueue hit for {IdempotencyKey}; returning existing entry {EntryId}; queue depth is {QueueDepth}",
                 clientRequestId,
-                existingId,
+                id,
                 _store.Count);
-            return existingId;
-        }
-
-        int id;
-        SyncQueueEntry entry;
-
-        lock (_store)
-        {
-            id = Interlocked.Increment(ref _sequence);
-            entry = new SyncQueueEntry
-            {
-                Id = id,
-                UserId = userId,
-                ClientRequestId = clientRequestId,
-                Method = method.ToUpperInvariant(),
-                RelativePath = relativePath,
-                BodyJson = bodyJson,
-                Status = SyncEntryStatus.Pending,
-                QueuedAt = DateTime.UtcNow
-            };
-
-            _store[id] = entry;
-            _idempotency[clientRequestId] = id;
+            return id;
         }
 
         _logger.LogInformation(
@@ -139,7 +152,6 @@ public sealed class SyncQueueService : ISyncQueueService, IDisposable
             clientRequestId,
             _store.Count);
 
-        Evict();
         return id;
     }
 
@@ -232,34 +244,49 @@ public sealed class SyncQueueService : ISyncQueueService, IDisposable
         return count;
     }
 
-    /// <summary>Removes completed and failed entries older than <see cref="DefaultRetention"/>.</summary>
-    private void Evict()
+    /// <summary>
+    /// Runs <see cref="Evict"/> only if at least <see cref="EvictionInterval"/> has passed since the last pass.
+    /// Must be called while holding the <c>_store</c> lock.
+    /// </summary>
+    private void EvictIfDue()
     {
-        var cutoff = DateTime.UtcNow - DefaultRetention;
+        var now = DateTime.UtcNow;
+        if (now - _lastEvictionUtc < EvictionInterval)
+            return;
+
+        _lastEvictionUtc = now;
+        Evict(now);
+    }
+
+    /// <summary>
+    /// Removes completed and failed entries older than <see cref="DefaultRetention"/>, together with their
+    /// idempotency keys. Must be called while holding the <c>_store</c> lock.
+    /// </summary>
+    /// <param name="now">The reference time used to compute the retention cutoff.</param>
+    private void Evict(DateTime now)
+    {
+        var cutoff = now - DefaultRetention;
         var stale = _store.Values
             .Where(e => e.Status != SyncEntryStatus.Pending && e.ResolvedAt < cutoff)
             .Select(e => e.Id)
             .ToList();
 
-        lock (_store)
+        var evictedCount = 0;
+        foreach (var id in stale)
         {
-            var evictedCount = 0;
-            foreach (var id in stale)
+            if (_store.TryRemove(id, out var removed))
             {
-                if (_store.TryRemove(id, out var removed))
-                {
-                    _idempotency.TryRemove(removed.ClientRequestId, out _);
-                    evictedCount++;
-                }
+                _idempotency.TryRemove((removed.UserId, removed.ClientRequestId), out _);
+                evictedCount++;
             }
+        }
 
-            if (evictedCount > 0)
-            {
-                _logger.LogInformation(
-                    "Evicted {EvictedCount} sync entries older than retention window {RetentionWindow}",
-                    evictedCount,
-                    DefaultRetention);
-            }
+        if (evictedCount > 0)
+        {
+            _logger.LogInformation(
+                "Evicted {EvictedCount} sync entries older than retention window {RetentionWindow}",
+                evictedCount,
+                DefaultRetention);
         }
     }
 

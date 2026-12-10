@@ -3,6 +3,7 @@ using AspNetSpaTemplate.Services;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Collections.Concurrent;
+using System.Reflection;
 using Xunit;
 
 namespace AspNetSpaTemplate.Tests;
@@ -529,5 +530,87 @@ public sealed class SyncQueueServiceTests
         {
             sut.PendingCount(userId: i).Should().Be(0);
         }
+    }
+
+    // ── Idempotency scope and eviction ─────────────────────────────────────────
+
+    /// <summary>
+    /// Tests that the same <c>clientRequestId</c> used by two different users produces two distinct entries,
+    /// each visible only to its owner.
+    /// </summary>
+    [Fact]
+    public void Enqueue_SameClientRequestIdForDifferentUsers_CreatesDistinctEntries()
+    {
+        var sut = BuildSut();
+
+        var idA = sut.Enqueue(userId: 1, "shared-key", "POST", "/api/orders");
+        var idB = sut.Enqueue(userId: 2, "shared-key", "POST", "/api/orders");
+
+        idB.Should().NotBe(idA);
+        sut.GetPending(userId: 1).Should().ContainSingle().Which.Id.Should().Be(idA);
+        sut.GetPending(userId: 2).Should().ContainSingle().Which.Id.Should().Be(idB);
+    }
+
+    /// <summary>
+    /// Tests that 50 parallel <c>Enqueue</c> calls with the same user and client request ID return a single
+    /// entry ID and create exactly one pending entry.
+    /// </summary>
+    [Fact]
+    public void Enqueue_ParallelSameUserAndKey_ReturnsSingleIdAndCreatesOneEntry()
+    {
+        var sut = BuildSut();
+        const int callCount = 50;
+        using var gate = new ManualResetEventSlim(initialState: false);
+
+        var tasks = Enumerable.Range(0, callCount)
+            .Select(_ => Task.Run(() =>
+            {
+                gate.Wait();
+                return sut.Enqueue(userId: 1, "parallel-key", "POST", "/api/orders");
+            }))
+            .ToArray();
+
+        gate.Set();
+        var ids = Task.WhenAll(tasks).Result;
+
+        ids.Distinct().Should().ContainSingle();
+        sut.PendingCount(userId: 1).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that once a completed entry is evicted after the retention window, its idempotency key is freed
+    /// and can be reused for a new entry.
+    /// </summary>
+    [Fact]
+    public void Enqueue_KeyReusableAfterEvictionOfCompletedEntry()
+    {
+        var sut = BuildSut();
+        var first = sut.Enqueue(userId: 1, "reusable-key", "POST", "/api/orders");
+        var entry = sut.GetPending(userId: 1).Single();
+        sut.Complete(first);
+
+        // Within the retention window and the eviction interval, the key still maps to the original entry.
+        sut.Enqueue(userId: 1, "reusable-key", "POST", "/api/orders").Should().Be(first);
+
+        // Age the resolved entry past the 72-hour retention window and let the next eviction pass run.
+        entry.ResolvedAt = DateTime.UtcNow - TimeSpan.FromHours(73);
+        ResetEvictionClock(sut);
+
+        var second = sut.Enqueue(userId: 1, "reusable-key", "POST", "/api/orders");
+
+        second.Should().NotBe(first);
+        sut.GetPending(userId: 1).Should().ContainSingle().Which.Id.Should().Be(second);
+    }
+
+    /// <summary>
+    /// Resets the service's eviction timestamp so that the next <c>Enqueue</c> runs an eviction pass
+    /// without waiting for the real eviction interval to elapse.
+    /// </summary>
+    /// <param name="sut">The service under test.</param>
+    private static void ResetEvictionClock(SyncQueueService sut)
+    {
+        typeof(SyncQueueService)
+            .GetField("_lastEvictionUtc", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sut, default(DateTime));
     }
 }
