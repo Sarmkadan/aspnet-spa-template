@@ -211,9 +211,9 @@ public sealed class AssetVersioningService : IAssetVersioningService, IHostedSer
 
     private static async Task<string> ComputeHashAsync(string path, CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-        var bytes = await SHA256.HashDataAsync(stream, cancellationToken);
-        return Convert.ToHexString(bytes)[..8].ToLowerInvariant();
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+        var hash = SHA256.HashData(bytes);
+        return Convert.ToHexString(hash)[..8].ToLowerInvariant();
     }
 
     /// <inheritdoc/>
