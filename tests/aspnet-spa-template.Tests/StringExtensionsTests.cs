@@ -35,13 +35,11 @@ public sealed class StringExtensionsTests
     }
 
     [Fact]
-    public void Sanitize_WithNullInput_ThrowsArgumentNullException()
+    public void Sanitize_WithNullInput_ReturnsEmptyString()
     {
         string? input = null;
 
-        var act = () => input.Sanitize();
-
-        act.Should().Throw<ArgumentNullException>();
+        input.Sanitize().Should().BeEmpty();
     }
 
     [Fact]
@@ -77,13 +75,11 @@ public sealed class StringExtensionsTests
     }
 
     [Fact]
-    public void ToSlug_WithNullInput_ThrowsArgumentNullException()
+    public void ToSlug_WithNullInput_ReturnsEmptyString()
     {
         string input = null!;
 
-        var act = () => input.ToSlug();
-
-        act.Should().Throw<ArgumentNullException>();
+        input.ToSlug().Should().BeEmpty();
     }
 
     [Fact]
@@ -157,13 +153,11 @@ public sealed class StringExtensionsTests
     }
 
     [Fact]
-    public void IsAlphaNumeric_WithNullInput_ThrowsArgumentNullException()
+    public void IsAlphaNumeric_WithNullInput_ReturnsFalse()
     {
         string input = null!;
 
-        var act = () => input.IsAlphaNumeric();
-
-        act.Should().Throw<ArgumentNullException>();
+        input.IsAlphaNumeric().Should().BeFalse();
     }
 
     [Fact]

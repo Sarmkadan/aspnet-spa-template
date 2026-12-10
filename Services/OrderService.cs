@@ -17,7 +17,7 @@ namespace AspNetSpaTemplate.Services;
 /// <summary>
 /// Service for order-related business logic, handling creation, status updates, and reporting.
 /// </summary>
-public sealed class OrderService
+public class OrderService
 {
     private readonly OrderRepository _orderRepository;
     private readonly ProductRepository _productRepository;
@@ -77,7 +77,7 @@ public sealed class OrderService
     /// <exception cref="ValidationException">Thrown when items list is empty.</exception>
     /// <exception cref="NotFoundException">Thrown when product is not found.</exception>
     /// <exception cref="BusinessException">Thrown when there's insufficient stock.</exception>
-    public async Task<OrderResponse> CreateOrderAsync(int userId, CreateOrderRequest request, CancellationToken cancellationToken = default)
+    public virtual async Task<OrderResponse> CreateOrderAsync(int userId, CreateOrderRequest request, CancellationToken cancellationToken = default)
     {
         if (request is null)
             throw new ArgumentNullException(nameof(request));

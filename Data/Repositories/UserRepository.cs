@@ -27,19 +27,19 @@ public class UserRepository : RepositoryBase<User>
 
     public virtual async Task<IEnumerable<User>> GetActiveUsersAsync()
     {
-        return await DbSet.Where(u => u.IsActive && !u.IsDeleted()).ToListAsync();
+        return await DbSet.Where(u => u.IsActive && u.DeletedAt == null).ToListAsync();
     }
 
     public virtual async Task<IEnumerable<User>> GetVerifiedUsersAsync()
     {
-        return await DbSet.Where(u => u.IsEmailVerified && u.IsActive && !u.IsDeleted()).ToListAsync();
+        return await DbSet.Where(u => u.IsEmailVerified && u.IsActive && u.DeletedAt == null).ToListAsync();
     }
 
     public virtual async Task<IEnumerable<User>> GetRecentlyActiveAsync(int days = 30)
     {
         var cutoffDate = DateTime.UtcNow.AddDays(-days);
         return await DbSet
-            .Where(u => u.LastLoginAt != null && u.LastLoginAt >= cutoffDate && u.IsActive && !u.IsDeleted())
+            .Where(u => u.LastLoginAt != null && u.LastLoginAt >= cutoffDate && u.IsActive && u.DeletedAt == null)
             .OrderByDescending(u => u.LastLoginAt)
             .ToListAsync();
     }
@@ -48,34 +48,34 @@ public class UserRepository : RepositoryBase<User>
     {
         ArgumentException.ThrowIfNullOrEmpty(country);
         return await DbSet
-            .Where(u => u.Country == country && u.IsActive && !u.IsDeleted())
+            .Where(u => u.Country == country && u.IsActive && u.DeletedAt == null)
             .ToListAsync();
     }
 
     public virtual async Task<int> GetUserCountAsync()
     {
-        return await DbSet.CountAsync(u => !u.IsDeleted());
+        return await DbSet.CountAsync(u => u.DeletedAt == null);
     }
 
     public virtual async Task<int> GetActiveUserCountAsync()
     {
-        return await DbSet.CountAsync(u => u.IsActive && !u.IsDeleted());
+        return await DbSet.CountAsync(u => u.IsActive && u.DeletedAt == null);
     }
 
     public virtual async Task<bool> EmailExistsAsync(string email)
     {
         ArgumentException.ThrowIfNullOrEmpty(email);
-        return await DbSet.AnyAsync(u => u.Email.ToLower() == email.ToLower() && !u.IsDeleted());
+        return await DbSet.AnyAsync(u => u.Email.ToLower() == email.ToLower() && u.DeletedAt == null);
     }
 
     public virtual async Task<User?> GetByIdAsync(int id)
     {
-        return await DbSet.FirstOrDefaultAsync(u => u.Id == id && !u.IsDeleted());
+        return await DbSet.FirstOrDefaultAsync(u => u.Id == id && u.DeletedAt == null);
     }
 
     public virtual async Task<IEnumerable<User>> GetAllAsync()
     {
-        return await DbSet.Where(u => !u.IsDeleted()).ToListAsync();
+        return await DbSet.Where(u => u.DeletedAt == null).ToListAsync();
     }
 
     public virtual async Task<User?> GetByIdIncludingDeletedAsync(int id)

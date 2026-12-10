@@ -142,19 +142,17 @@ public sealed class ThemeServiceTests
 /// <summary>
 /// Tests that ClearSchemeAsync calls cache remove with a key containing the user ID.
 /// </summary>
-    public async Task ClearSchemeAsync_CallsCacheRemoveWithUserIdInKey()
+    public async Task ClearSchemeAsync_RemovesCacheEntryKeyedByUserId()
     {
-        var cacheMock = new Mock<ICacheService>();
-        cacheMock
-            .Setup(c => c.RemoveAsync(It.IsAny<string>()))
-            .Returns(Task.CompletedTask);
+        var cache = new MemoryCacheService(NullLogger<MemoryCacheService>.Instance);
+        var sut = new ThemeService(cache, NullLogger<ThemeService>.Instance);
+        const string key = "theme:user:77";
 
-        var sut = new ThemeService(cacheMock.Object, NullLogger<ThemeService>.Instance);
+        await sut.SetSchemeAsync(77, ColourScheme.Dark);
+        (await cache.ExistsAsync(key)).Should().BeTrue();
 
         await sut.ClearSchemeAsync(userId: 77);
 
-        cacheMock.Verify(
-            c => c.RemoveAsync(It.Is<string>(k => k.Contains("77"))),
-            Times.Once);
+        (await cache.ExistsAsync(key)).Should().BeFalse();
     }
 }

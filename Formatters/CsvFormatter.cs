@@ -54,8 +54,9 @@ public static class CsvFormatter
         var header = headerBuilder.ToString();
 
         // Build CSV content
+        // RFC 4180 requires CRLF line endings regardless of the host platform.
         var csvBuilder = new StringBuilder();
-        csvBuilder.AppendLine(header);
+        csvBuilder.Append(header).Append(CarriageReturnLineFeed);
         foreach (var item in items)
         {
             var rowBuilder = new StringBuilder();
@@ -65,7 +66,7 @@ public static class CsvFormatter
                     rowBuilder.Append(Delimiter);
                 rowBuilder.Append(EscapeCsvValue(property.GetValue(item)));
             }
-            csvBuilder.AppendLine(rowBuilder.ToString());
+            csvBuilder.Append(rowBuilder).Append(CarriageReturnLineFeed);
         }
 
         return csvBuilder.ToString();

@@ -521,8 +521,7 @@ public sealed class CollectionExtensionsUnitTests
 
         // Assert
         result.Should().HaveCount(5);
-        result.Should().ContainInOrder(source.OrderBy(x => Guid.NewGuid())); // Just verify it contains same elements
-        result.Should().BeEquivalentTo(source); // Same elements, different order
+        result.Should().BeEquivalentTo(source); // Same elements, order is random
     }
 
     /// <summary>

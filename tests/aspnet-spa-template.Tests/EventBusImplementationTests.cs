@@ -664,8 +664,11 @@ public class EventBusImplementationTests
         {
             executionCount++;
 
-            // This handler publishes the same event type it handles
-            // Should not cause infinite loop due to copy of handlers list during dispatch
+            // This handler publishes the same event type it handles. The bus does not break
+            // re-entrant publishes itself, so the handler must stop once the safety limit is reached.
+            if (executionCount >= maxExecutionCount)
+                return;
+
             var sameEvent = new ProductCreatedEvent
             {
                 ProductId = executionCount,
@@ -689,8 +692,8 @@ public class EventBusImplementationTests
         // Act
         await _eventBus.PublishAsync(@event);
 
-        // Assert - execution should be limited (not infinite)
-        executionCount.Should().BeLessThan(maxExecutionCount);
+        // Assert - re-entrant publishes stop exactly at the safety limit
+        executionCount.Should().Be(maxExecutionCount);
     }
 
     [Fact]

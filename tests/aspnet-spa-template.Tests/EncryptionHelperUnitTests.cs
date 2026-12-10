@@ -66,29 +66,29 @@ public sealed class EncryptionHelperUnitTests
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeSHA256Hash"/> returns empty string for null input.
+    /// Tests that <see cref="EncryptionHelper.ComputeSHA256Hash"/> throws ArgumentNullException for null input.
     /// </summary>
     [Fact]
-    public void ComputeSHA256Hash_WithNullInput_ReturnsEmptyString()
+    public void ComputeSHA256Hash_WithNullInput_ThrowsArgumentNullException()
     {
         // Act
-        var result = EncryptionHelper.ComputeSHA256Hash(null!);
+        var act = () => EncryptionHelper.ComputeSHA256Hash(null!);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeSHA256Hash"/> returns empty string for empty input.
+    /// Tests that <see cref="EncryptionHelper.ComputeSHA256Hash"/> throws ArgumentException for empty input.
     /// </summary>
     [Fact]
-    public void ComputeSHA256Hash_WithEmptyInput_ReturnsEmptyString()
+    public void ComputeSHA256Hash_WithEmptyInput_ThrowsArgumentException()
     {
         // Act
-        var result = EncryptionHelper.ComputeSHA256Hash(string.Empty);
+        var act = () => EncryptionHelper.ComputeSHA256Hash(string.Empty);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>
@@ -124,55 +124,55 @@ public sealed class EncryptionHelperUnitTests
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> returns empty string for null data.
+    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> throws ArgumentNullException for null data.
     /// </summary>
     [Fact]
-    public void ComputeHmacSha256_WithNullData_ReturnsEmptyString()
+    public void ComputeHmacSha256_WithNullData_ThrowsArgumentNullException()
     {
         // Act
-        var result = EncryptionHelper.ComputeHmacSha256(null!, "key");
+        var act = () => EncryptionHelper.ComputeHmacSha256(null!, "key");
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> returns empty string for null key.
+    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> throws ArgumentNullException for null key.
     /// </summary>
     [Fact]
-    public void ComputeHmacSha256_WithNullKey_ReturnsEmptyString()
+    public void ComputeHmacSha256_WithNullKey_ThrowsArgumentNullException()
     {
         // Act
-        var result = EncryptionHelper.ComputeHmacSha256("data", null!);
+        var act = () => EncryptionHelper.ComputeHmacSha256("data", null!);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> returns empty string for empty data.
+    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> throws ArgumentException for empty data.
     /// </summary>
     [Fact]
-    public void ComputeHmacSha256_WithEmptyData_ReturnsEmptyString()
+    public void ComputeHmacSha256_WithEmptyData_ThrowsArgumentException()
     {
         // Act
-        var result = EncryptionHelper.ComputeHmacSha256(string.Empty, "key");
+        var act = () => EncryptionHelper.ComputeHmacSha256(string.Empty, "key");
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> returns empty string for empty key.
+    /// Tests that <see cref="EncryptionHelper.ComputeHmacSha256"/> throws ArgumentException for empty key.
     /// </summary>
     [Fact]
-    public void ComputeHmacSha256_WithEmptyKey_ReturnsEmptyString()
+    public void ComputeHmacSha256_WithEmptyKey_ThrowsArgumentException()
     {
         // Act
-        var result = EncryptionHelper.ComputeHmacSha256("data", string.Empty);
+        var act = () => EncryptionHelper.ComputeHmacSha256("data", string.Empty);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>
@@ -212,31 +212,29 @@ public sealed class EncryptionHelperUnitTests
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.GenerateSaltedHash"/> returns empty strings for null input.
+    /// Tests that <see cref="EncryptionHelper.GenerateSaltedHash"/> throws ArgumentNullException for null input.
     /// </summary>
     [Fact]
-    public void GenerateSaltedHash_WithNullInput_ReturnsEmptyStrings()
+    public void GenerateSaltedHash_WithNullInput_ThrowsArgumentNullException()
     {
         // Act
-        var (hash, salt) = EncryptionHelper.GenerateSaltedHash(null!);
+        var act = () => EncryptionHelper.GenerateSaltedHash(null!);
 
         // Assert
-        hash.Should().Be(string.Empty);
-        salt.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.GenerateSaltedHash"/> returns empty strings for empty input.
+    /// Tests that <see cref="EncryptionHelper.GenerateSaltedHash"/> throws ArgumentException for empty input.
     /// </summary>
     [Fact]
-    public void GenerateSaltedHash_WithEmptyInput_ReturnsEmptyStrings()
+    public void GenerateSaltedHash_WithEmptyInput_ThrowsArgumentException()
     {
         // Act
-        var (hash, salt) = EncryptionHelper.GenerateSaltedHash(string.Empty);
+        var act = () => EncryptionHelper.GenerateSaltedHash(string.Empty);
 
         // Assert
-        hash.Should().Be(string.Empty);
-        salt.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>
@@ -348,29 +346,29 @@ public sealed class EncryptionHelperUnitTests
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ToHex"/> returns empty string for null input.
+    /// Tests that <see cref="EncryptionHelper.ToHex"/> throws ArgumentNullException for null input.
     /// </summary>
     [Fact]
-    public void ToHex_WithNullInput_ReturnsEmptyString()
+    public void ToHex_WithNullInput_ThrowsArgumentNullException()
     {
         // Act
-        var result = EncryptionHelper.ToHex(null!);
+        var act = () => EncryptionHelper.ToHex(null!);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="EncryptionHelper.ToHex"/> returns empty string for empty input.
+    /// Tests that <see cref="EncryptionHelper.ToHex"/> throws ArgumentException for empty input.
     /// </summary>
     [Fact]
-    public void ToHex_WithEmptyInput_ReturnsEmptyString()
+    public void ToHex_WithEmptyInput_ThrowsArgumentException()
     {
         // Act
-        var result = EncryptionHelper.ToHex(string.Empty);
+        var act = () => EncryptionHelper.ToHex(string.Empty);
 
         // Assert
-        result.Should().Be(string.Empty);
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>

@@ -73,7 +73,7 @@ public sealed class CacheKeyBuilderUnitTests
         var act = () => CacheKeyBuilder.UserByEmail(email!);
 
         // Assert
-        act.Should().Throw<NullReferenceException>();
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
@@ -93,19 +93,19 @@ public sealed class CacheKeyBuilderUnitTests
     }
 
     /// <summary>
-    /// Tests that <see cref="CacheKeyBuilder.UserSession"/> returns correct key even when session ID is null.
+    /// Tests that <see cref="CacheKeyBuilder.UserSession"/> throws ArgumentNullException when session ID is null.
     /// </summary>
     [Fact]
-    public void UserSession_WithNullSessionId_ReturnsKey()
+    public void UserSession_WithNullSessionId_ThrowsArgumentNullException()
     {
         // Arrange
         string? sessionId = null;
 
         // Act
-        var key = CacheKeyBuilder.UserSession(sessionId!);
+        var act = () => CacheKeyBuilder.UserSession(sessionId!);
 
         // Assert
-        key.Should().Be("user:session:");
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>

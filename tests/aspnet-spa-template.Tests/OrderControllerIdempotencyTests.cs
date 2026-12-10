@@ -6,15 +6,20 @@
 
 using AspNetSpaTemplate.Caching;
 using AspNetSpaTemplate.Controllers;
+using AspNetSpaTemplate.Data;
+using AspNetSpaTemplate.Data.Repositories;
 using AspNetSpaTemplate.DTOs;
 using AspNetSpaTemplate.Services;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using Moq;
 using Xunit;
 using System;
+using System.Security.Claims;
 
 namespace AspNetSpaTemplate.Tests;
 
@@ -31,11 +36,25 @@ public sealed class OrderControllerIdempotencyTests
 
     public OrderControllerIdempotencyTests()
     {
-        _orderServiceMock = new Mock<OrderService>();
+        // OrderService is mocked through its virtual CreateOrderAsync; its constructor needs real repositories.
+        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var dbContext = new AppDbContext(dbOptions);
+
+        _orderServiceMock = new Mock<OrderService>(
+            new OrderRepository(dbContext),
+            new ProductRepository(dbContext),
+            NullLogger<OrderService>.Instance,
+            new Mock<IHttpContextAccessor>().Object);
         _cacheServiceMock = new Mock<ICacheService>();
         _httpRequestMock = new Mock<HttpRequest>();
 
-        _httpContext = new DefaultHttpContext();
+        _httpContext = new DefaultHttpContext
+        {
+            // Controller reads the user id from the "sub" claim; these tests use user 1.
+            User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "1") }, "Test"))
+        };
 
         // Setup controller with mocked services
         _controller = new OrdersController(_orderServiceMock.Object, _cacheServiceMock.Object)

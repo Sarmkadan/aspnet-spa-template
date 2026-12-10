@@ -63,7 +63,8 @@ public sealed class ProductService : IProductService
     {
         _logger.LogDebug("Getting all available products: page={PageNumber}, pageSize={PageSize}", pageNumber, pageSize);
 
-        // PageSize is already normalized by PaginationRequest setter (1-100)
+        // Raw page size arrives here without PaginationRequest normalization; clamp to 1-100.
+        pageSize = Math.Clamp(pageSize, 1, AppConstants.Pagination.MaxPageSize);
         // PageNumber is already normalized by PaginationRequest setter (>= 1)
         var totalCount = await _productRepository.CountAsync(p => p.IsAvailable);
         var products = await _productRepository.GetPagedAsync(pageNumber, pageSize, p => p.IsAvailable);

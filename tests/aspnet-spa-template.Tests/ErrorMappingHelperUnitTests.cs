@@ -329,35 +329,35 @@ public sealed class ErrorMappingHelperUnitTests
     #region Edge Cases and Null Handling
 
     /// <summary>
-    /// Tests that <see cref="ErrorMappingHelper.MapToStatusCode(Exception)"/> handles null exception gracefully.
+    /// Tests that <see cref="ErrorMappingHelper.MapToStatusCode(Exception)"/> rejects a null exception.
     /// </summary>
     [Fact]
-    public void MapToStatusCode_WithNullException_ReturnsInternalServerError()
+    public void MapToStatusCode_WithNullException_ThrowsArgumentNullException()
     {
         // Arrange
         Exception exception = null!;
 
         // Act
-        var statusCode = ErrorMappingHelper.MapToStatusCode(exception);
+        var act = () => ErrorMappingHelper.MapToStatusCode(exception);
 
         // Assert
-        statusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
-    /// Tests that <see cref="ErrorMappingHelper.MapToErrorCode(Exception)"/> handles null exception gracefully.
+    /// Tests that <see cref="ErrorMappingHelper.MapToErrorCode(Exception)"/> rejects a null exception.
     /// </summary>
     [Fact]
-    public void MapToErrorCode_WithNullException_ReturnsInternalServerError()
+    public void MapToErrorCode_WithNullException_ThrowsArgumentNullException()
     {
         // Arrange
         Exception exception = null!;
 
         // Act
-        var errorCode = ErrorMappingHelper.MapToErrorCode(exception);
+        var act = () => ErrorMappingHelper.MapToErrorCode(exception);
 
         // Assert
-        errorCode.Should().Be("INTERNAL_SERVER_ERROR");
+        act.Should().Throw<ArgumentNullException>();
     }
 
     #endregion
