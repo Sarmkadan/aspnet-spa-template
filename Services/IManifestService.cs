@@ -14,7 +14,8 @@ public interface IManifestService
 {
     /// <summary>
     /// Returns the complete Web App Manifest object ready to be serialised as JSON.
-    /// The manifest is built once and cached for the lifetime of the service.
+    /// The result is cached per scheme and host for up to 5 minutes, and dropped sooner
+    /// when the configuration changes. Callers must not mutate the returned instance.
     /// </summary>
     /// <param name="requestScheme">
     /// The scheme of the originating request (e.g. <c>"https"</c>) used to build

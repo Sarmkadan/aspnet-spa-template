@@ -4,17 +4,27 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Primitives;
+
 namespace AspNetSpaTemplate.Services;
 
 /// <summary>
 /// Builds the Web App Manifest from application configuration.
-/// The manifest object is constructed on first call and reused for the lifetime
-/// of the service (registered as a singleton).
+/// Built manifests are cached per request scheme and host (the service is registered
+/// as a singleton). An entry is reused for up to 5 minutes and is discarded earlier
+/// when the configuration reload token signals a change.
 /// </summary>
 public sealed class ManifestService : IManifestService
 {
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+
+    // The Host header is client-supplied, so the cache is bounded to prevent unbounded growth.
+    private const int MaxCachedManifests = 16;
+
     private readonly IConfiguration _config;
     private readonly ILogger<ManifestService> _logger;
+    private readonly ConcurrentDictionary<(string Scheme, string Host), CacheEntry> _cache = new();
 
     // Immutable defaults; can be overridden via the "Manifest" config section.
     private const string DefaultName = "AspNet SPA Template";
@@ -47,6 +57,28 @@ public sealed class ManifestService : IManifestService
     public WebAppManifest BuildManifest(string requestScheme, string? requestHost = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestScheme);
+
+        var key = (requestScheme, requestHost ?? string.Empty);
+        var now = DateTimeOffset.UtcNow;
+
+        if (_cache.TryGetValue(key, out var cached) && cached.IsValid(now))
+        {
+            return cached.Manifest;
+        }
+
+        var manifest = BuildManifestCore(requestScheme, requestHost);
+
+        if (_cache.Count >= MaxCachedManifests)
+        {
+            _cache.Clear();
+        }
+
+        _cache[key] = new CacheEntry(manifest, _config.GetReloadToken(), now.Add(CacheLifetime));
+        return manifest;
+    }
+
+    private WebAppManifest BuildManifestCore(string requestScheme, string? requestHost)
+    {
         var baseUrl = BuildBaseUrl(requestScheme, requestHost);
 
         var manifest = new WebAppManifest
@@ -75,6 +107,11 @@ public sealed class ManifestService : IManifestService
     private static string BuildBaseUrl(string scheme, string? host)
     {
         return string.IsNullOrWhiteSpace(host) ? string.Empty : $"{scheme}://{host}";
+    }
+
+    private sealed record CacheEntry(WebAppManifest Manifest, IChangeToken ReloadToken, DateTimeOffset ExpiresAt)
+    {
+        public bool IsValid(DateTimeOffset now) => now < ExpiresAt && !ReloadToken.HasChanged;
     }
 
     private static IReadOnlyList<ManifestIcon> BuildIcons(string baseUrl) =>
