@@ -306,4 +306,142 @@ public sealed class OrderServiceTests
         // Assert
         result.Should().Be(expectedRevenue);
     }
+
+    /// <summary>
+    /// Tests that cancelling an order returns the stock of every order line to its product.
+    /// </summary>
+    [Fact]
+    public async Task CancelOrderAsync_WithItems_RestoresStockForEveryLine()
+    {
+        // Arrange
+        var userId = 10;
+        var order = CreateOrderWithItems(1, userId, OrderStatus.Pending, (productId: 100, quantity: 2), (productId: 200, quantity: 3));
+        var firstProduct = CreateProduct(100, stock: 8);
+        var secondProduct = CreateProduct(200, stock: 5);
+
+        _mockOrderRepository.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(100)).ReturnsAsync(firstProduct);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(200)).ReturnsAsync(secondProduct);
+        _mockOrderRepository.Setup(r => r.Update(It.IsAny<Order>()));
+        _mockProductRepository.Setup(r => r.Update(It.IsAny<Product>()));
+        _mockOrderRepository.Setup(r => r.SaveChangesAsync()).ReturnsAsync(1);
+
+        // Act
+        var result = await _orderService.CancelOrderAsync(order.Id, userId);
+
+        // Assert
+        result.Status.Should().Be(OrderStatus.Cancelled.ToDisplayName());
+        firstProduct.StockQuantity.Should().Be(10);
+        secondProduct.StockQuantity.Should().Be(8);
+        _mockProductRepository.Verify(r => r.Update(firstProduct), Times.Once);
+        _mockProductRepository.Verify(r => r.Update(secondProduct), Times.Once);
+        _mockOrderRepository.Verify(r => r.SaveChangesAsync(), Times.Once);
+    }
+
+    /// <summary>
+    /// Tests that cancelling an order through <see cref="OrderService.UpdateOrderStatusAsync"/> with status "Cancelled"
+    /// returns the stock of every order line to its product.
+    /// </summary>
+    [Fact]
+    public async Task UpdateOrderStatusAsync_WithCancelledStatus_RestoresStock()
+    {
+        // Arrange
+        var order = CreateOrderWithItems(2, 10, OrderStatus.Processing, (productId: 100, quantity: 4));
+        var product = CreateProduct(100, stock: 1);
+        var request = new UpdateOrderStatusRequest { Status = "Cancelled" };
+
+        _mockOrderRepository.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(100)).ReturnsAsync(product);
+        _mockOrderRepository.Setup(r => r.Update(It.IsAny<Order>()));
+        _mockProductRepository.Setup(r => r.Update(It.IsAny<Product>()));
+        _mockOrderRepository.Setup(r => r.SaveChangesAsync()).ReturnsAsync(1);
+
+        // Act
+        var result = await _orderService.UpdateOrderStatusAsync(order.Id, request);
+
+        // Assert
+        result.Status.Should().Be(OrderStatus.Cancelled.ToDisplayName());
+        product.StockQuantity.Should().Be(5);
+        _mockProductRepository.Verify(r => r.Update(product), Times.Once);
+        _mockOrderRepository.Verify(r => r.SaveChangesAsync(), Times.Once);
+    }
+
+    /// <summary>
+    /// Tests that a cancellation rejected by <see cref="Order.CanBeCancelled"/> does not change any product stock.
+    /// </summary>
+    [Fact]
+    public async Task CancelOrderAsync_WhenNotCancellable_DoesNotTouchStock()
+    {
+        // Arrange
+        var userId = 10;
+        var order = CreateOrderWithItems(3, userId, OrderStatus.Delivered, (productId: 100, quantity: 2));
+        var product = CreateProduct(100, stock: 8);
+
+        _mockOrderRepository.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(100)).ReturnsAsync(product);
+
+        // Act
+        var act = () => _orderService.CancelOrderAsync(order.Id, userId);
+
+        // Assert
+        await act.Should().ThrowAsync<BusinessException>();
+        product.StockQuantity.Should().Be(8);
+        _mockProductRepository.Verify(r => r.GetByIdAsync(It.IsAny<int>()), Times.Never);
+        _mockProductRepository.Verify(r => r.Update(It.IsAny<Product>()), Times.Never);
+        _mockOrderRepository.Verify(r => r.SaveChangesAsync(), Times.Never);
+    }
+
+    /// <summary>
+    /// Tests that cancelling an order whose product no longer exists still cancels the order
+    /// and restores stock for the remaining lines.
+    /// </summary>
+    [Fact]
+    public async Task CancelOrderAsync_WithMissingProduct_StillCancelsOrder()
+    {
+        // Arrange
+        var userId = 10;
+        var order = CreateOrderWithItems(4, userId, OrderStatus.Pending, (productId: 100, quantity: 2), (productId: 200, quantity: 3));
+        var existingProduct = CreateProduct(200, stock: 5);
+
+        _mockOrderRepository.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(100)).ReturnsAsync((Product?)null);
+        _mockProductRepository.Setup(r => r.GetByIdAsync(200)).ReturnsAsync(existingProduct);
+        _mockOrderRepository.Setup(r => r.Update(It.IsAny<Order>()));
+        _mockProductRepository.Setup(r => r.Update(It.IsAny<Product>()));
+        _mockOrderRepository.Setup(r => r.SaveChangesAsync()).ReturnsAsync(1);
+
+        // Act
+        var result = await _orderService.CancelOrderAsync(order.Id, userId);
+
+        // Assert
+        result.Status.Should().Be(OrderStatus.Cancelled.ToDisplayName());
+        existingProduct.StockQuantity.Should().Be(8);
+        _mockProductRepository.Verify(r => r.Update(It.IsAny<Product>()), Times.Once);
+        _mockOrderRepository.Verify(r => r.SaveChangesAsync(), Times.Once);
+    }
+
+    private static Order CreateOrderWithItems(int orderId, int userId, OrderStatus status, params (int productId, int quantity)[] lines)
+    {
+        return new Order
+        {
+            Id = orderId,
+            UserId = userId,
+            OrderNumber = $"ORD-TEST-{orderId:D3}",
+            Status = status,
+            Items = lines.Select(l => new OrderItem { ProductId = l.productId, Quantity = l.quantity }).ToList()
+        };
+    }
+
+    private static Product CreateProduct(int productId, int stock)
+    {
+        return new Product
+        {
+            Id = productId,
+            Name = $"Product {productId}",
+            Price = 10m,
+            StockQuantity = stock,
+            IsAvailable = true,
+            Category = ProductCategory.Electronics
+        };
+    }
 }

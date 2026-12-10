@@ -223,6 +223,7 @@ public class OrderService
                     break;
                 case OrderStatus.Cancelled:
                     order.Cancel();
+                    await RestoreStockAsync(order);
                     _logger.LogDebug("Order cancelled: {OrderId}", id);
                     break;
                 default:
@@ -326,6 +327,7 @@ public class OrderService
         }
 
         order.Cancel();
+        await RestoreStockAsync(order);
         _orderRepository.Update(order);
         await _orderRepository.SaveChangesAsync();
 
@@ -436,6 +438,28 @@ public class OrderService
             response.TotalOrders, response.TotalRevenue);
 
         return response;
+    }
+
+    private async Task RestoreStockAsync(Order order)
+    {
+        if (order.Items is null)
+            return;
+
+        foreach (var item in order.Items)
+        {
+            if (item.Quantity <= 0)
+                continue;
+
+            var product = await _productRepository.GetByIdAsync(item.ProductId);
+            if (product is null)
+            {
+                _logger.LogWarning("Product {ProductId} not found while restoring stock for cancelled order {OrderId}", item.ProductId, order.Id);
+                continue;
+            }
+
+            product.IncreaseStock(item.Quantity);
+            _productRepository.Update(product);
+        }
     }
 
     private string GenerateOrderNumber()
