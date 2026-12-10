@@ -19,6 +19,12 @@ public class AspnetSpaTemplateOptions
     [Required]
     public string Environment { get; set; } = "Production";
 
+    /// <summary>
+    /// API keys accepted by the authentication middleware, compared in constant time.
+    /// Empty by default, which rejects every key. Blank entries are ignored.
+    /// </summary>
+    public List<string> ApiKeys { get; set; } = new();
+
     public RequestLoggingOptions RequestLogging { get; set; } = new();
     public WebhookOptions Webhooks { get; set; } = new();
 

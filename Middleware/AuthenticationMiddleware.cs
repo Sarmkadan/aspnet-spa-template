@@ -4,9 +4,13 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Globalization;
+using System.Security.Claims;
 using System.Text;
 using System.Security.Cryptography;
+using AspNetSpaTemplate.Configuration;
 using AspNetSpaTemplate.DTOs;
+using Microsoft.Extensions.Options;
 
 namespace AspNetSpaTemplate.Middleware;
 
@@ -17,23 +21,26 @@ namespace AspNetSpaTemplate.Middleware;
 /// </summary>
 public sealed class AuthenticationMiddleware
 {
+    private const string AuthenticationType = "ApiKey";
+
     private readonly RequestDelegate _next;
     private readonly ILogger<AuthenticationMiddleware> _logger;
+    private readonly string[] _validApiKeys;
 
-    // Store valid API keys in configuration (in production, use secure store like Azure Key Vault)
-    private static readonly HashSet<string> ValidApiKeys = new()
-    {
-        "sk-dev-key-12345",
-        "sk-test-key-67890"
-    };
-
-    public AuthenticationMiddleware(RequestDelegate next, ILogger<AuthenticationMiddleware> logger)
+    public AuthenticationMiddleware(
+        RequestDelegate next,
+        ILogger<AuthenticationMiddleware> logger,
+        IOptions<AspnetSpaTemplateOptions> options)
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(options);
 
         _next = next;
         _logger = logger;
+        _validApiKeys = options.Value.ApiKeys
+            .Where(key => !string.IsNullOrWhiteSpace(key))
+            .ToArray();
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -77,8 +84,9 @@ public sealed class AuthenticationMiddleware
             }
 
             // Set user in context for downstream handlers
-            context.Items["UserId"] = ExtractUserId(token);
-            context.Items["AuthToken"] = token;
+            var userId = ExtractUserId(token);
+            context.Items["UserId"] = userId;
+            context.User = CreatePrincipal(userId);
 
             _logger.LogInformation("User authenticated successfully");
         }
@@ -119,15 +127,15 @@ public sealed class AuthenticationMiddleware
     }
 
     /// <summary>
-    /// Validates that the token is in our allowed list.
+    /// Validates that the token is in the configured API key list.
     /// In production, verify JWT signature and expiration.
     /// </summary>
-    private static bool ValidateToken(string token)
+    private bool ValidateToken(string token)
     {
         // For development: simple API key validation
         var tokenBytes = Encoding.UTF8.GetBytes(token);
 
-        foreach (var validKey in ValidApiKeys)
+        foreach (var validKey in _validApiKeys)
         {
             var validKeyBytes = Encoding.UTF8.GetBytes(validKey);
             if (tokenBytes.Length == validKeyBytes.Length && CryptographicOperations.FixedTimeEquals(tokenBytes, validKeyBytes))
@@ -139,6 +147,19 @@ public sealed class AuthenticationMiddleware
         // - Check expiration (exp claim)
         // - Validate issuer and audience
         return false;
+    }
+
+    /// <summary>
+    /// Creates an authenticated principal whose "sub" claim carries the user ID,
+    /// which is the claim <c>ApiControllerBase.GetUserId()</c> reads.
+    /// </summary>
+    private static ClaimsPrincipal CreatePrincipal(int userId)
+    {
+        var identity = new ClaimsIdentity(
+            new[] { new Claim("sub", userId.ToString(CultureInfo.InvariantCulture)) },
+            AuthenticationType);
+
+        return new ClaimsPrincipal(identity);
     }
 
     /// <summary>
