@@ -81,17 +81,18 @@ public sealed class CorrelationIdMiddleware
     }
 
     /// <summary>
-    /// Validates the correlation ID: length <= 64 and consists only of alphanumeric and hyphen characters.
+    /// Validates the correlation ID: length <= 64 and consists only of ASCII letters, digits and hyphens.
+    /// The value is echoed into the X-Correlation-Id response header, so non-ASCII letters are rejected.
     /// </summary>
     private static bool IsValidCorrelationId(string correlationId)
     {
         if (correlationId.Length > 64)
             return false;
 
-        // Allow alphanumeric and hyphen characters
+        // Allow ASCII alphanumeric and hyphen characters
         foreach (var c in correlationId)
         {
-            if (!char.IsLetterOrDigit(c) && c != '-')
+            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
                 return false;
         }
 
