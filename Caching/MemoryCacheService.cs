@@ -20,17 +20,19 @@ public sealed class MemoryCacheService : ICacheService
     private readonly ConcurrentDictionary<string, CacheEntry> _cache;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _semaphores;
     private readonly ILogger<MemoryCacheService> _logger;
+    private readonly TimeProvider _timeProvider;
 
     // Counters are updated with Interlocked because GetAsync runs concurrently.
     private long _totalRequests;
     private long _cacheHits;
     private long _cacheMisses;
 
-    public MemoryCacheService(ILogger<MemoryCacheService> logger)
+    public MemoryCacheService(ILogger<MemoryCacheService> logger, TimeProvider? timeProvider = null)
     {
         _cache = new ConcurrentDictionary<string, CacheEntry>();
         _semaphores = new ConcurrentDictionary<string, SemaphoreSlim>();
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<T?> GetAsync<T>(string key) where T : class
@@ -42,15 +44,19 @@ public sealed class MemoryCacheService : ICacheService
         if (_cache.TryGetValue(key, out var entry))
         {
             // Check if expired
-            if (entry.ExpiresAt.HasValue && entry.ExpiresAt < DateTime.UtcNow)
+            if (entry.ExpiresAt.HasValue && entry.ExpiresAt < _timeProvider.GetUtcNow().UtcDateTime)
             {
                 _cache.TryRemove(key, out _);
                 Interlocked.Increment(ref _cacheMisses);
                 return null;
             }
 
-            Interlocked.Increment(ref _cacheHits);
-            return entry.Value as T;
+            // A value stored under a different type is a miss for this caller.
+            if (entry.Value is T value)
+            {
+                Interlocked.Increment(ref _cacheHits);
+                return value;
+            }
         }
 
         Interlocked.Increment(ref _cacheMisses);
@@ -62,7 +68,7 @@ public sealed class MemoryCacheService : ICacheService
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(value);
         _logger.LogInformation("Setting value in cache for key: {Key} (TTL: {Ttl}s)", key, ttl?.TotalSeconds);
-        var expiresAt = ttl.HasValue ? DateTime.UtcNow.Add(ttl.Value) : (DateTime?)null;
+        var expiresAt = ttl.HasValue ? _timeProvider.GetUtcNow().UtcDateTime.Add(ttl.Value) : (DateTime?)null;
         var entry = new CacheEntry { Value = value, ExpiresAt = expiresAt };
 
         _cache[key] = entry;
@@ -100,7 +106,7 @@ public sealed class MemoryCacheService : ICacheService
             return false;
 
         // Check expiration
-        if (entry.ExpiresAt.HasValue && entry.ExpiresAt < DateTime.UtcNow)
+        if (entry.ExpiresAt.HasValue && entry.ExpiresAt < _timeProvider.GetUtcNow().UtcDateTime)
         {
             _cache.TryRemove(key, out _);
             return false;
@@ -157,7 +163,7 @@ public sealed class MemoryCacheService : ICacheService
     public Task<int> RemoveExpiredAsync()
     {
         _logger.LogInformation("Removing expired cache entries");
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var removed = 0;
 
         foreach (var pair in _cache)
@@ -182,33 +188,53 @@ public sealed class MemoryCacheService : ICacheService
         return Task.FromResult(removed);
     }
 
+    /// <summary>
+    /// Adds <paramref name="increment"/> to a numeric counter. A missing or expired key starts from
+    /// <paramref name="increment"/>. A key holding a non-<see cref="long"/> value is overwritten with
+    /// <paramref name="increment"/> and its TTL is dropped.
+    /// </summary>
     public async Task<long> IncrementAsync(string key, long increment = 1)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         _logger.LogInformation("Incrementing value for key: {Key} by: {Increment}", key, increment);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         // AddOrUpdate makes the read-modify-write atomic; the old TryGetValue/set
         // sequence could lose increments under concurrent callers.
         var entry = _cache.AddOrUpdate(
             key,
             _ => new CacheEntry { Value = increment, ExpiresAt = null },
-            (_, existing) => existing.Value is long current
+            (_, existing) => existing.Value is long current && !IsExpired(existing, now)
                 ? new CacheEntry { Value = current + increment, ExpiresAt = existing.ExpiresAt }
                 : new CacheEntry { Value = increment, ExpiresAt = null });
 
         return (long)entry.Value;
     }
 
+    /// <summary>
+    /// Sets a new TTL on an existing, unexpired entry. Returns false if the key is missing or already expired;
+    /// an expired entry is not revived.
+    /// </summary>
     public async Task<bool> ExpireAsync(string key, TimeSpan ttl)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         _logger.LogInformation("Setting TTL for key: {Key} to: {Ttl}s", key, ttl.TotalSeconds);
-        if (!_cache.TryGetValue(key, out var entry))
-            return false;
+        while (true)
+        {
+            if (!_cache.TryGetValue(key, out var entry))
+                return false;
 
-        // Replace the entry instead of mutating the shared instance so readers
-        // never observe a torn/intermediate ExpiresAt.
-        var updated = new CacheEntry { Value = entry.Value, ExpiresAt = DateTime.UtcNow.Add(ttl) };
-        return _cache.TryUpdate(key, updated, entry) || _cache.ContainsKey(key);
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            if (IsExpired(entry, now))
+                return false;
+
+            // Replace the entry instead of mutating the shared instance so readers
+            // never observe a torn/intermediate ExpiresAt.
+            var updated = new CacheEntry { Value = entry.Value, ExpiresAt = now.Add(ttl) };
+            if (_cache.TryUpdate(key, updated, entry))
+                return true;
+
+            // The entry was replaced concurrently; retry so the TTL is applied to the current value.
+        }
     }
 
     public async Task<IEnumerable<string>> GetKeysAsync(string pattern)
@@ -216,7 +242,10 @@ public sealed class MemoryCacheService : ICacheService
         ArgumentException.ThrowIfNullOrEmpty(pattern);
         _logger.LogInformation("Getting keys matching pattern: {Pattern}", pattern);
         var regex = new Regex("^" + Regex.Escape(pattern).Replace("\\*", ".*") + "$");
-        return _cache.Keys.Where(k => regex.IsMatch(k)).ToList();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        return _cache.Where(p => regex.IsMatch(p.Key) && !IsExpired(p.Value, now))
+            .Select(p => p.Key)
+            .ToList();
     }
 
     public async Task FlushAllAsync()
@@ -251,6 +280,9 @@ public sealed class MemoryCacheService : ICacheService
         }
         return $"MemoryCacheService {{ Value = {value}, ExpiresAt = {expiresAt} }}";
     }
+
+    private static bool IsExpired(CacheEntry entry, DateTime now) =>
+        entry.ExpiresAt.HasValue && entry.ExpiresAt < now;
 
     /// <summary>
     /// Internal cache entry wrapper with expiration metadata.
