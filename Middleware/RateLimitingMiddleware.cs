@@ -4,55 +4,68 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Options;
+
 namespace AspNetSpaTemplate.Middleware;
 
 /// <summary>
 /// Middleware for rate limiting API requests per client IP or API key.
 /// Prevents DOS attacks and resource exhaustion.
-/// Uses in-memory sliding window algorithm for simplicity.
+/// Uses in-memory fixed windows (per second, minute and hour) held by <see cref="RateLimitStore"/>.
 /// </summary>
 public sealed class RateLimitingMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<RateLimitingMiddleware> _logger;
+    private readonly RateLimitStore _store;
+    private readonly RateLimitConfig _config;
+    private readonly PathString[] _exemptPaths;
 
-    // Store request counts per client bucket: key = "clientId:window", value = count + window reset time
-    private static readonly Dictionary<string, (int Count, DateTime ResetTime)> RequestLog = new Dictionary<string, (int Count, DateTime ResetTime)>(StringComparer.OrdinalIgnoreCase);
-    private static readonly object RequestLogLock = new();
-
-    // Expired-bucket cleanup is amortized: scanning the whole dictionary on
-    // every request under the lock is O(n) per request and serializes all
-    // traffic behind the slowest scan.
-    private static DateTime _nextCleanupAt = DateTime.MinValue;
-    private static readonly TimeSpan CleanupInterval = TimeSpan.FromSeconds(30);
-
-    // Configuration
-    private const int RequestsPerMinute = 60;
-    private const int RequestsPerHour = 1000;
-    private const int BurstLimit = 10; // Max requests in 1 second
-
-    public RateLimitingMiddleware(RequestDelegate next, ILogger<RateLimitingMiddleware> logger)
+    public RateLimitingMiddleware(
+        RequestDelegate next,
+        ILogger<RateLimitingMiddleware> logger,
+        RateLimitStore store,
+        IOptions<RateLimitConfig> options)
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(options);
 
         _next = next;
         _logger = logger;
+        _store = store;
+        _config = options.Value;
+        _exemptPaths = _config.ExemptPaths
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => new PathString(path.Trim().StartsWith('/') ? path.Trim() : "/" + path.Trim()))
+            .ToArray();
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
+        if (IsExempt(context.Request.Path))
+        {
+            await _next(context);
+            return;
+        }
+
         var clientId = GetClientIdentifier(context);
 
-        if (!IsRateLimitExceeded(clientId, out var retryAfter))
+        if (_store.TryConsume(clientId, _config, out var retryAfter))
         {
             // Add rate limit headers to response
             context.Response.OnStarting(() =>
             {
-                var remaining = GetRemainingRequests(clientId);
-                context.Response.Headers["X-RateLimit-Limit"] = RequestsPerMinute.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                context.Response.Headers["X-RateLimit-Remaining"] = remaining.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                context.Response.Headers["X-RateLimit-Reset"] = GetResetTime(clientId).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+                var remaining = _store.GetRemainingInMinute(clientId, _config.RequestsPerMinute);
+                var reset = _store.GetMinuteResetTime(clientId);
+                context.Response.Headers["X-RateLimit-Limit"] = _config.RequestsPerMinute.ToString(CultureInfo.InvariantCulture);
+                context.Response.Headers["X-RateLimit-Remaining"] = remaining.ToString(CultureInfo.InvariantCulture);
+                context.Response.Headers["X-RateLimit-Reset"] = reset.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
                 return Task.CompletedTask;
             });
 
@@ -64,157 +77,112 @@ public sealed class RateLimitingMiddleware
             _logger.LogWarning("Rate limit exceeded for client {ClientId}", clientId);
             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             var retryAfterSeconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
-            context.Response.Headers["Retry-After"] = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            context.Response.Headers["Retry-After"] = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
             await context.Response.WriteAsync("Rate limit exceeded. Please try again later.");
         }
     }
 
-    /// <summary>
-    /// Gets unique identifier for client (IP or API key).
-    /// Uses API key if present (more reliable than IP), falls back to IP.
-    /// </summary>
-    private static string GetClientIdentifier(HttpContext context)
+    private bool IsExempt(PathString path)
     {
-        // Prefer API key as identifier
-        if (context.Request.Headers.TryGetValue("Authorization", out var auth))
+        foreach (var exempt in _exemptPaths)
         {
-            var token = auth.ToString().Trim();
-            const string bearerPrefix = "Bearer ";
-            if (token.StartsWith(bearerPrefix, StringComparison.OrdinalIgnoreCase))
-                token = token[bearerPrefix.Length..].Trim();
-
-            if (!string.IsNullOrEmpty(token))
-            {
-                var tokenHash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token));
-                return $"key:{Convert.ToHexString(tokenHash)[..16]}";
-            }
+            if (path.StartsWithSegments(exempt, StringComparison.OrdinalIgnoreCase))
+                return true;
         }
 
-        // Fall back to client IP
+        return false;
+    }
+
+    /// <summary>
+    /// Gets the identifier used to bucket a request. Only requests that authentication has
+    /// accepted are keyed by their API key; anything else is keyed by remote IP, so rotating
+    /// unvalidated Authorization values cannot create new buckets.
+    /// When IP tracking is disabled, unauthenticated requests share one anonymous bucket.
+    /// </summary>
+    private string GetClientIdentifier(HttpContext context)
+    {
+        if (_config.EnableByApiKey && IsAuthenticated(context) && TryGetPresentedApiKey(context, out var apiKey))
+        {
+            var tokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
+            return $"key:{Convert.ToHexString(tokenHash)[..16]}";
+        }
+
+        if (!_config.EnableByIpAddress)
+            return "anonymous";
+
         var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         return $"ip:{ip}";
     }
 
     /// <summary>
-    /// Checks if client has exceeded rate limit.
-    /// Returns true if limit exceeded (request should be rejected).
+    /// True when <see cref="AuthenticationMiddleware"/> accepted this request.
     /// </summary>
-    private static bool IsRateLimitExceeded(string clientId, out TimeSpan retryAfter)
-    {
-        lock (RequestLogLock)
-        {
-            var now = DateTime.UtcNow;
-
-            // Amortized cleanup of expired buckets (all clients)
-            if (now >= _nextCleanupAt)
-            {
-                var keysToRemove = RequestLog
-                    .Where(x => x.Value.ResetTime < now)
-                    .Select(x => x.Key)
-                    .ToList();
-
-                foreach (var key in keysToRemove)
-                    RequestLog.Remove(key);
-
-                _nextCleanupAt = now.Add(CleanupInterval);
-            }
-
-            var secondKey = $"{clientId}:second";
-            var minuteKey = $"{clientId}:minute";
-            var hourKey = $"{clientId}:hour";
-
-            // Check every window before recording the request so a rejection in
-            // one window does not consume quota in any of the other windows.
-            if (IsBucketExceeded(secondKey, BurstLimit, now, out retryAfter))
-                return true;
-            if (IsBucketExceeded(minuteKey, RequestsPerMinute, now, out retryAfter))
-                return true;
-            if (IsBucketExceeded(hourKey, RequestsPerHour, now, out retryAfter))
-                return true;
-
-            IncrementBucket(secondKey, TimeSpan.FromSeconds(1), now);
-            IncrementBucket(minuteKey, TimeSpan.FromMinutes(1), now);
-            IncrementBucket(hourKey, TimeSpan.FromHours(1), now);
-
-            retryAfter = TimeSpan.Zero;
-            return false;
-        }
-    }
+    private static bool IsAuthenticated(HttpContext context) =>
+        context.Items.ContainsKey("UserId") || context.User.Identity?.IsAuthenticated == true;
 
     /// <summary>
-    /// Checks one fixed window bucket without consuming a request.
-    /// Must be called under <see cref="RequestLogLock"/>.
+    /// Reads the API key the same way <see cref="AuthenticationMiddleware"/> does: the Bearer
+    /// token from the Authorization header first, then the api_key query parameter.
+    /// Only call this for requests that authentication has accepted.
     /// </summary>
-    private static bool IsBucketExceeded(string bucketKey, int limit, DateTime now, out TimeSpan retryAfter)
+    private static bool TryGetPresentedApiKey(HttpContext context, out string apiKey)
     {
-        if (!RequestLog.TryGetValue(bucketKey, out var entry) || entry.ResetTime < now)
+        if (context.Request.Headers.TryGetValue("Authorization", out var authHeader))
         {
-            retryAfter = TimeSpan.Zero;
-            return false;
+            var parts = authHeader.ToString().Split(' ');
+            if (parts.Length == 2 && parts[0].Equals("Bearer", StringComparison.OrdinalIgnoreCase) && parts[1].Length > 0)
+            {
+                apiKey = parts[1];
+                return true;
+            }
         }
 
-        if (entry.Count >= limit)
+        if (context.Request.Query.TryGetValue("api_key", out var queryKey) && queryKey.ToString().Length > 0)
         {
-            retryAfter = entry.ResetTime - now;
+            apiKey = queryKey.ToString();
             return true;
         }
 
-        retryAfter = TimeSpan.Zero;
+        apiKey = string.Empty;
         return false;
-    }
-
-    /// <summary>
-    /// Counts a request against one fixed window bucket.
-    /// Must be called under <see cref="RequestLogLock"/>.
-    /// </summary>
-    private static void IncrementBucket(string bucketKey, TimeSpan window, DateTime now)
-    {
-        if (!RequestLog.TryGetValue(bucketKey, out var entry) || entry.ResetTime < now)
-            RequestLog[bucketKey] = (1, now.Add(window));
-        else
-            RequestLog[bucketKey] = (entry.Count + 1, entry.ResetTime);
-    }
-
-    /// <summary>
-    /// Gets number of remaining requests for client before hitting limit.
-    /// </summary>
-    private static int GetRemainingRequests(string clientId)
-    {
-        lock (RequestLogLock)
-        {
-            var key = $"{clientId}:minute";
-            if (RequestLog.TryGetValue(key, out var entry) && entry.ResetTime >= DateTime.UtcNow)
-                return Math.Max(0, RequestsPerMinute - entry.Count);
-
-            return RequestsPerMinute;
-        }
-    }
-
-    /// <summary>
-    /// Gets the time when rate limit resets for this client.
-    /// </summary>
-    private static DateTime GetResetTime(string clientId)
-    {
-        lock (RequestLogLock)
-        {
-            var key = $"{clientId}:minute";
-            if (RequestLog.TryGetValue(key, out var entry) && entry.ResetTime >= DateTime.UtcNow)
-                return entry.ResetTime;
-
-            return DateTime.UtcNow.AddMinutes(1);
-        }
     }
 }
 
 /// <summary>
-/// Configuration for rate limiting behavior.
-/// Can be extended to support per-endpoint and per-user limits.
+/// Configuration for rate limiting, bound from the "RateLimiting" configuration section.
+/// Limits are fixed windows per client. Requests rejected by any window do not count toward the others.
 /// </summary>
 public sealed class RateLimitConfig
 {
+    public const string SectionName = "RateLimiting";
+
+    /// <summary>Maximum requests per client in a one-minute window. Also the value reported in X-RateLimit-Limit.</summary>
+    [Range(1, int.MaxValue)]
     public int RequestsPerMinute { get; set; } = 60;
+
+    /// <summary>Maximum requests per client in a one-hour window.</summary>
+    [Range(1, int.MaxValue)]
     public int RequestsPerHour { get; set; } = 1000;
+
+    /// <summary>Maximum requests per client in a one-second window (burst limit).</summary>
+    [Range(1, int.MaxValue)]
+    public int BurstPerSecond { get; set; } = 10;
+
+    /// <summary>
+    /// Path prefixes that are never rate limited. Matched by whole path segments, so "/health"
+    /// exempts "/health" and "/health/live" but not "/healthcheck". Blank entries are ignored.
+    /// </summary>
     public List<string> ExemptPaths { get; set; } = new();
+
+    /// <summary>
+    /// Whether unauthenticated requests are bucketed by remote IP address. When false they
+    /// share a single anonymous bucket.
+    /// </summary>
     public bool EnableByIpAddress { get; set; } = true;
+
+    /// <summary>
+    /// Whether authenticated requests are bucketed by their API key. When false they are
+    /// bucketed by remote IP address like everything else.
+    /// </summary>
     public bool EnableByApiKey { get; set; } = true;
 }

@@ -79,6 +79,13 @@ builder.Services.AddOptions<PwaOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+// Configure rate limiting; counters are shared across requests via one singleton store
+builder.Services.AddOptions<RateLimitConfig>()
+    .Bind(builder.Configuration.GetSection(RateLimitConfig.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+builder.Services.AddSingleton<RateLimitStore>();
+
 // CORS configuration
 builder.Services.AddCors(options =>
 {
