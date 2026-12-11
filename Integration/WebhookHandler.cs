@@ -18,6 +18,10 @@ namespace AspNetSpaTemplate.Integration;
 /// </summary>
 public sealed class WebhookHandler
 {
+    private const string PaymentProviderName = "payment-provider";
+    private const string EmailServiceName = "email-service";
+    private const string ShippingProviderName = "shipping-provider";
+
     private readonly IEventBus _eventBus;
     private readonly ILogger<WebhookHandler> _logger;
 
@@ -102,9 +106,9 @@ public sealed class WebhookHandler
         {
             return provider switch
             {
-                "payment-provider" => await HandlePaymentWebhookAsync(data),
-                "email-service" => await HandleEmailWebhookAsync(data),
-                "shipping-provider" => await HandleShippingWebhookAsync(data),
+                PaymentProviderName => await HandlePaymentWebhookAsync(data),
+                EmailServiceName => await HandleEmailWebhookAsync(data),
+                ShippingProviderName => await HandleShippingWebhookAsync(data),
                 _ => HandleUnknownWebhookAsync(provider)
             };
         }
