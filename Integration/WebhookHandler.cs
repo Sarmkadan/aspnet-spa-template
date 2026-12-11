@@ -311,7 +311,10 @@ public sealed class WebhookRequest
 /// </summary>
 public sealed class WebhookResponse
 {
+    /// <summary>Indicates whether the webhook payload was successfully processed.</summary>
     public bool Acknowledged { get; set; }
+    /// <summary>Optional status message providing additional details about the result.</summary>
     public string? Message { get; set; }
+    /// <summary>Error code indicating the failure reason; set only on failure.</summary>
     public string? ErrorCode { get; set; }
 }
