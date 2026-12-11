@@ -298,8 +298,11 @@ public sealed class WebhookHandler
 /// </summary>
 public sealed class WebhookRequest
 {
+    /// <summary>Name of the webhook provider that sent the request.</summary>
     public string Provider { get; set; } = "";
+    /// <summary>Raw JSON payload string as received; the handler rejects null or empty values.</summary>
     public string Payload { get; set; } = "";
+    /// <summary>HMAC signature sent by the provider; the handler rejects null or empty values.</summary>
     public string Signature { get; set; } = "";
 }
 
