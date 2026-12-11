@@ -1,4 +1,5 @@
 #nullable enable
+using AspNetSpaTemplate.Configuration;
 using AspNetSpaTemplate.Data;
 using AspNetSpaTemplate.Data.Repositories;
 using AspNetSpaTemplate.DTOs;
@@ -8,6 +9,7 @@ using AspNetSpaTemplate.Services;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace AspNetSpaTemplate.Tests;
@@ -46,7 +48,9 @@ public sealed class UserServiceIntegrationTests : IAsyncLifetime
 		_dbContext = new AppDbContext(_dbOptions);
 		await _dbContext.Database.EnsureCreatedAsync();
 		_userRepository = new UserRepository(_dbContext);
-		_userService = new UserService(_userRepository, NullLogger<UserService>.Instance);
+		var tokenOptions = Options.Create(new AspnetSpaTemplateOptions { JwtSecret = new string('k', 64) });
+		var tokenService = new JwtTokenService(tokenOptions, TimeProvider.System);
+		_userService = new UserService(_userRepository, NullLogger<UserService>.Instance, tokenService);
 	}
 
 	/// <summary>

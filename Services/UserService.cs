@@ -21,11 +21,13 @@ public sealed class UserService
 {
     private readonly UserRepository _userRepository;
     private readonly ILogger<UserService> _logger;
+    private readonly ITokenService _tokenService;
 
-    public UserService(UserRepository userRepository, ILogger<UserService> logger)
+    public UserService(UserRepository userRepository, ILogger<UserService> logger, ITokenService tokenService)
     {
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _tokenService = tokenService ?? throw new ArgumentNullException(nameof(tokenService));
     }
 
     /// <summary>
@@ -310,8 +312,7 @@ public sealed class UserService
 
     private string GenerateToken(User user)
     {
-        // In production, implement proper JWT token generation
-        return $"token_{user.Id}_{Guid.NewGuid()}";
+        return _tokenService.CreateToken(user);
     }
 
     private UserResponse MapToResponse(User user)

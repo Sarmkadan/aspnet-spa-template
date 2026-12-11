@@ -18,16 +18,19 @@ namespace AspNetSpaTemplate.Tests;
 public sealed class UserServiceTests
 {
     private readonly Mock<UserRepository> _mockUserRepository;
+    private readonly Mock<ITokenService> _mockTokenService;
     private readonly UserService _userService;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UserServiceTests"/> class.
-    /// Sets up mock repository and UserService instance for testing.
+    /// Sets up mock repository, mock token service and UserService instance for testing.
     /// </summary>
     public UserServiceTests()
     {
         _mockUserRepository = new Mock<UserRepository>();
-        _userService = new UserService(_mockUserRepository.Object, NullLogger<UserService>.Instance);
+        _mockTokenService = new Mock<ITokenService>();
+        _mockTokenService.Setup(t => t.CreateToken(It.IsAny<User>())).Returns("signed-test-token");
+        _userService = new UserService(_mockUserRepository.Object, NullLogger<UserService>.Instance, _mockTokenService.Object);
     }
 
     [Fact]
