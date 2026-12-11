@@ -8,33 +8,50 @@ The class is registered as a scoped service by the application. Configure the in
 
 ### `public ExternalApiClient(HttpClient httpClient, ILogger<ExternalApiClient> logger)`
 
-Creates a client using the supplied `HttpClient` and logger. The implementation uses a fixed maximum of three attempts and a linearly increasing delay of one second per retry number.
+Creates a client with the default retry policy: three total attempts, a linearly increasing delay of one second per retry number, and no retries for `POST`.
 
 - `httpClient`: The client used to send requests. Relative endpoints are resolved using its `BaseAddress`.
 - `logger`: Receives informational, warning, and error messages for request attempts and failures.
 
+### `public ExternalApiClient(HttpClient httpClient, ILogger<ExternalApiClient> logger, ExternalApiConfig? config)`
+
+Creates a client whose retry policy is read from `config` (`MaxRetries`, `RetryBaseDelay`, `RetryPostRequests`). A `null` config uses the `ExternalApiConfig` defaults.
+
+- Throws `ArgumentOutOfRangeException` when `MaxRetries` is less than 1 or `RetryBaseDelay` is negative.
+- `ExternalApiClient` does not change `HttpClient` settings such as `BaseAddress`, `Timeout` or headers; configure those on the `HttpClient` itself.
+
 ### `public Task<T> GetAsync<T>(string endpoint) where T : class`
 
-Sends a `GET` request and deserializes a successful JSON response to `T`.
+Sends a `GET` request and deserializes a successful JSON response to `T`. Equivalent to `GetAsync<T>(endpoint, CancellationToken.None)`.
 
 - `endpoint`: A relative or absolute request URI accepted by `HttpClient`.
 - Returns: The deserialized response. A JSON `null` result is treated as an error.
-- Retry behavior: HTTP `5xx` and `408 Request Timeout` responses are retried, up to three total attempts. An `HttpRequestException` whose inner exception is a `TimeoutException` is also retried. Delays before the second and third attempts are one and two seconds, respectively.
+- Retry behavior: HTTP `5xx` and `408 Request Timeout` responses and `HttpClient` timeouts are retried, up to `MaxRetries` total attempts (default three). Before retry N the client waits `RetryBaseDelay × N` (defaults: one and two seconds).
+
+### `public Task<T> GetAsync<T>(string endpoint, CancellationToken cancellationToken) where T : class`
+
+Same as the overload above, but the token is passed to every `HttpClient` call, to response reading and to the retry delay.
+
+- Cancellation requested through `cancellationToken` surfaces as `OperationCanceledException`, is not wrapped in `ExternalApiException`, and stops further attempts.
 - Errors: Failures are wrapped in `ExternalApiException`. Non-success responses eventually pass through `EnsureSuccessStatusCode`; client errors are not retried. Deserialization errors and null responses are also wrapped.
 
 ### `public Task<T> PostAsync<T>(string endpoint, object request) where T : class`
 
-Serializes `request` as JSON, sends it as UTF-8 `application/json`, and deserializes a successful JSON response to `T`.
+Serializes `request` as JSON, sends it as UTF-8 `application/json`, and deserializes a successful JSON response to `T`. Equivalent to `PostAsync<T>(endpoint, request, CancellationToken.None)`.
 
 - `endpoint`: A relative or absolute request URI accepted by `HttpClient`.
 - `request`: The value serialized as the request body.
 - Returns: The deserialized response. A JSON `null` result is treated as an error.
-- Retry behavior: HTTP `5xx` responses are retried, up to three total attempts. An `HttpRequestException` whose inner exception is a `TimeoutException` is also retried. Unlike `GET`, an HTTP `408` response is not explicitly retried by the status-code branch. Delays before the second and third attempts are one and two seconds, respectively.
+- Retry behavior: `POST` is **not retried by default**. Retries (5xx, 408, timeouts) happen only when `ExternalApiConfig.RetryPostRequests` is `true`, because `POST` is not idempotent and a retry can repeat a side effect the server already applied. With the flag enabled, the same policy as `GET` applies.
 - Errors: Failures are wrapped in `ExternalApiException`. Non-success responses eventually pass through `EnsureSuccessStatusCode`; client errors are not retried. Serialization, deserialization, and null-response errors are also wrapped.
+
+### `public Task<T> PostAsync<T>(string endpoint, object request, CancellationToken cancellationToken) where T : class`
+
+Same as the overload above, with the same cancellation behaviour as `GetAsync<T>(string, CancellationToken)`.
 
 ## ExternalApiConfig
 
-`ExternalApiConfig` is a separate public configuration model. `ExternalApiClient` does not consume this type directly; it can be used by application registration code to configure an `HttpClient` or related integration services.
+`ExternalApiConfig` is a public configuration model. `ExternalApiClient` reads only its retry settings (`MaxRetries`, `RetryBaseDelay`, `RetryPostRequests`) through the constructor overload that takes it. The other properties are not read by `ExternalApiClient`; they can be used by application registration code to configure the `HttpClient` or related integration services.
 
 ### `public string BaseUrl { get; set; } = ""`
 
@@ -50,7 +67,15 @@ The configured request timeout. The default is 30 seconds.
 
 ### `public int MaxRetries { get; set; } = 3`
 
-The configured maximum retry count. The default is 3. The current `ExternalApiClient` implementation uses its own fixed value of 3 rather than reading this property.
+The total number of attempts per request, including the first one. The default is 3, meaning one call plus up to two retries. Read by `ExternalApiClient` when passed to its constructor; must be at least 1.
+
+### `public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1)`
+
+Base wait between attempts. Before retry N the client waits `RetryBaseDelay × N`. `TimeSpan.Zero` disables waiting; negative values are rejected by the constructor.
+
+### `public bool RetryPostRequests { get; set; } = false`
+
+When `true`, `POST` requests are retried on 5xx, 408 and timeouts, like `GET`. The default is `false` because `POST` is not idempotent.
 
 ### `public bool LogRequests { get; set; } = true`
 

@@ -19,189 +19,192 @@ public sealed class ExternalApiClient
 	private readonly HttpClient _httpClient;
 	private readonly ILogger<ExternalApiClient> _logger;
 	private readonly int _maxRetries;
-	private readonly TimeSpan _retryDelay;
+	private readonly TimeSpan _retryBaseDelay;
+	private readonly bool _retryPostRequests;
 
+	/// <summary>
+	/// Initializes a client with the default retry policy: 3 attempts, a 1 second base delay and no POST retries.
+	/// </summary>
+	/// <param name="httpClient">The client used to send requests. Its BaseAddress, timeout and headers are not changed by this class.</param>
+	/// <param name="logger">Receives request attempt, retry and failure messages.</param>
 	public ExternalApiClient(HttpClient httpClient, ILogger<ExternalApiClient> logger)
+		: this(httpClient, logger, null)
+	{
+	}
+
+	/// <summary>
+	/// Initializes a client whose retry policy is read from <paramref name="config"/>.
+	/// </summary>
+	/// <param name="httpClient">The client used to send requests. Its BaseAddress, timeout and headers are not changed by this class.</param>
+	/// <param name="logger">Receives request attempt, retry and failure messages.</param>
+	/// <param name="config">Retry settings (MaxRetries, RetryBaseDelay, RetryPostRequests). Null uses the <see cref="ExternalApiConfig"/> defaults.</param>
+	/// <exception cref="ArgumentOutOfRangeException">MaxRetries is less than 1 or RetryBaseDelay is negative.</exception>
+	public ExternalApiClient(HttpClient httpClient, ILogger<ExternalApiClient> logger, ExternalApiConfig? config)
 	{
 		_httpClient = httpClient;
 		_logger = logger;
-		_maxRetries = 3;
-		_retryDelay = TimeSpan.FromSeconds(1);
+
+		var options = config ?? new ExternalApiConfig();
+		if (options.MaxRetries < 1)
+		{
+			throw new ArgumentOutOfRangeException(nameof(config), options.MaxRetries, "MaxRetries must be at least 1.");
+		}
+
+		if (options.RetryBaseDelay < TimeSpan.Zero)
+		{
+			throw new ArgumentOutOfRangeException(nameof(config), options.RetryBaseDelay, "RetryBaseDelay must not be negative.");
+		}
+
+		_maxRetries = options.MaxRetries;
+		_retryBaseDelay = options.RetryBaseDelay;
+		_retryPostRequests = options.RetryPostRequests;
 	}
 
 	/// <summary>
 	/// Gets data from external API with automatic retry on transient failures.
 	/// Returns typed response or throws if all retries exhausted.
 	/// </summary>
-	public async Task<T> GetAsync<T>(string endpoint) where T : class
+	public Task<T> GetAsync<T>(string endpoint) where T : class
 	{
-		return await GetWithRetryAsync<T>(endpoint);
+		return GetAsync<T>(endpoint, CancellationToken.None);
 	}
 
 	/// <summary>
-	/// Posts data to external API with automatic retry.
+	/// Gets data from external API with automatic retry on transient failures.
+	/// A cancellation requested through <paramref name="cancellationToken"/> stops the call immediately,
+	/// including a pending retry delay, and surfaces as <see cref="OperationCanceledException"/>
+	/// (not wrapped in <see cref="ExternalApiException"/>).
 	/// </summary>
-	public async Task<T> PostAsync<T>(string endpoint, object request) where T : class
+	public Task<T> GetAsync<T>(string endpoint, CancellationToken cancellationToken) where T : class
 	{
-		return await PostWithRetryAsync<T>(endpoint, request);
+		return SendWithRetryAsync<T>(
+			HttpMethod.Get,
+			endpoint,
+			() => new HttpRequestMessage(HttpMethod.Get, endpoint),
+			retryAllowed: true,
+			requestBody: null,
+			cancellationToken);
 	}
 
 	/// <summary>
-	/// Gets data with automatic retry logic on transient failures (5xx, timeouts).
-	/// Circuit breaker pattern: after 3 failures, fails fast without retrying.
+	/// Posts data to external API. Retries (5xx, 408, timeouts) happen only when
+	/// <see cref="ExternalApiConfig.RetryPostRequests"/> is true; it defaults to false because POST is not
+	/// idempotent and a retry may repeat a side effect the server already applied.
 	/// </summary>
-	private async Task<T> GetWithRetryAsync<T>(string endpoint) where T : class
+	public Task<T> PostAsync<T>(string endpoint, object request) where T : class
 	{
-		int attempt = 0;
-		while (attempt < _maxRetries)
+		return PostAsync<T>(endpoint, request, CancellationToken.None);
+	}
+
+	/// <summary>
+	/// Posts data to external API. Retry rules match <see cref="PostAsync{T}(string, object)"/>.
+	/// A cancellation requested through <paramref name="cancellationToken"/> surfaces as
+	/// <see cref="OperationCanceledException"/> and no further attempts are made.
+	/// </summary>
+	public Task<T> PostAsync<T>(string endpoint, object request, CancellationToken cancellationToken) where T : class
+	{
+		return SendWithRetryAsync<T>(
+			HttpMethod.Post,
+			endpoint,
+			() => new HttpRequestMessage(HttpMethod.Post, endpoint)
+			{
+				Content = new StringContent(JsonSerializationHelper.Serialize(request), System.Text.Encoding.UTF8, "application/json")
+			},
+			retryAllowed: _retryPostRequests,
+			requestBody: request,
+			cancellationToken);
+	}
+
+	/// <summary>
+	/// Single retry policy shared by GET and POST. Each attempt builds a fresh request via
+	/// <paramref name="requestFactory"/>. Retries happen on 5xx, 408 and timeouts while attempts remain and
+	/// <paramref name="retryAllowed"/> is true, with a wait of RetryBaseDelay x attempt number between attempts.
+	/// </summary>
+	private async Task<T> SendWithRetryAsync<T>(
+		HttpMethod method,
+		string endpoint,
+		Func<HttpRequestMessage> requestFactory,
+		bool retryAllowed,
+		object? requestBody,
+		CancellationToken cancellationToken) where T : class
+	{
+		string verb = method.Method;
+		int maxAttempts = retryAllowed ? _maxRetries : 1;
+
+		for (int attempt = 1; ; attempt++)
 		{
+			bool canRetry = attempt < maxAttempts;
 			try
 			{
-				_logger.LogInformation("GET {Endpoint} (attempt {Attempt}/{MaxRetries})", endpoint, attempt + 1, _maxRetries);
+				_logger.LogInformation("{Method} {Endpoint} (attempt {Attempt}/{MaxAttempts})", verb, endpoint, attempt, maxAttempts);
 
-				using (var response = await _httpClient.GetAsync(endpoint))
+				using var request = requestFactory();
+				using var response = await _httpClient.SendAsync(request, cancellationToken);
+
+				if (response.IsSuccessStatusCode)
 				{
-					if (response.IsSuccessStatusCode)
-					{
-						var json = await response.Content.ReadAsStringAsync();
-						var result = JsonSerializationHelper.Deserialize<T>(json);
-						return result ?? throw new InvalidOperationException("Response was null");
-					}
+					var json = await response.Content.ReadAsStringAsync(cancellationToken);
+					return JsonSerializationHelper.Deserialize<T>(json) ?? throw new InvalidOperationException("Response was null");
+				}
 
-					// Retry on server errors (5xx) and timeouts (408)
-					if ((int)response.StatusCode >= 500 || response.StatusCode == System.Net.HttpStatusCode.RequestTimeout)
-					{
-						attempt++;
-						if (attempt < _maxRetries)
-						{
-							_logger.LogWarning("Server error {StatusCode} on {Endpoint}, retrying...", response.StatusCode, endpoint);
-							await Task.Delay(_retryDelay * attempt);
-							continue;
-						}
-					}
-
-					// Don't retry on client errors (4xx) - convert to proper exception
+				if (!canRetry || !IsRetryableStatus(response.StatusCode))
+				{
+					// Throws HttpRequestException carrying the status code; mapped below.
 					response.EnsureSuccessStatusCode();
 				}
+
+				_logger.LogWarning("Server error {StatusCode} on {Method} {Endpoint}, retrying...", (int)response.StatusCode, verb, endpoint);
 			}
-			catch (HttpRequestException ex) when (ex.InnerException is TimeoutException)
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 			{
-				// Retry on timeout
-				attempt++;
-				if (attempt < _maxRetries)
+				throw;
+			}
+			catch (Exception ex) when (IsTimeout(ex))
+			{
+				if (!canRetry)
 				{
-					_logger.LogWarning("Timeout on {Endpoint}, retrying...", endpoint);
-					await Task.Delay(_retryDelay * attempt);
-					continue;
+					_logger.LogError(ex, "Timeout calling {Method} {Endpoint}", verb, endpoint);
+					throw new ExternalApiException(endpoint, verb, 408, attempt > 1 ? "Request timeout after retries" : "Request timeout")
+						.WithContext("Endpoint", endpoint)
+						.WithContext("Attempts", attempt);
 				}
 
-				throw new ExternalApiException(endpoint, "GET", 408, "Request timeout after retries")
-					.WithContext("Endpoint", endpoint)
-					.WithContext("Attempts", attempt);
+				_logger.LogWarning("Timeout on {Method} {Endpoint}, retrying...", verb, endpoint);
 			}
 			catch (HttpRequestException ex)
 			{
-				_logger.LogError(ex, "HTTP error calling {Endpoint}", endpoint);
-				throw new ExternalApiException(endpoint, "GET", ex.StatusCode.HasValue ? (int)ex.StatusCode : 0,
+				_logger.LogError(ex, "HTTP error calling {Method} {Endpoint}", verb, endpoint);
+				var exception = new ExternalApiException(endpoint, verb, ex.StatusCode.HasValue ? (int)ex.StatusCode : 0,
 					ex.Message ?? "HTTP request failed")
 					.WithContext("Endpoint", endpoint)
 					.WithContext("StatusCode", ex.StatusCode?.ToString() ?? "None")
 					.WithContext("InnerException", ex.InnerException?.GetType().Name ?? "None");
-			}
-			catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
-			{
-				_logger.LogError(ex, "Timeout calling {Endpoint}", endpoint);
-				throw new ExternalApiException(endpoint, "GET", 408, "Request timeout")
-					.WithContext("Endpoint", endpoint);
+
+				if (requestBody is not null)
+				{
+					exception.WithContext("RequestBody", requestBody);
+				}
+
+				throw exception;
 			}
 			catch (Exception ex)
 			{
-				_logger.LogError(ex, "Error calling {Endpoint}", endpoint);
+				_logger.LogError(ex, "Error calling {Method} {Endpoint}", verb, endpoint);
 				throw new ExternalApiException(endpoint, ex);
 			}
-		}
 
-		throw new ExternalApiException(endpoint, "GET", 0, $"Failed to GET {endpoint} after {_maxRetries} attempts")
-			.WithContext("Endpoint", endpoint)
-			.WithContext("Attempts", _maxRetries);
+			await Task.Delay(_retryBaseDelay * attempt, cancellationToken);
+		}
 	}
 
-	/// <summary>
-	/// Posts data with retry logic (same as GET retry strategy).
-	/// </summary>
-	private async Task<T> PostWithRetryAsync<T>(string endpoint, object request) where T : class
+	private static bool IsRetryableStatus(System.Net.HttpStatusCode statusCode)
 	{
-		int attempt = 0;
-		while (attempt < _maxRetries)
-		{
-			try
-			{
-				var json = JsonSerializationHelper.Serialize(request);
-				var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+		return (int)statusCode >= 500 || statusCode == System.Net.HttpStatusCode.RequestTimeout;
+	}
 
-				_logger.LogInformation("POST {Endpoint} (attempt {Attempt}/{MaxRetries})", endpoint, attempt + 1, _maxRetries);
-
-				using (var response = await _httpClient.PostAsync(endpoint, content))
-				{
-					if (response.IsSuccessStatusCode)
-					{
-						var responseJson = await response.Content.ReadAsStringAsync();
-						return JsonSerializationHelper.Deserialize<T>(responseJson) ?? throw new InvalidOperationException("Response was null");
-					}
-
-					// Retry on server errors
-					if ((int)response.StatusCode >= 500)
-					{
-						attempt++;
-						if (attempt < _maxRetries)
-						{
-							await Task.Delay(_retryDelay * attempt);
-							continue;
-						}
-					}
-
-					response.EnsureSuccessStatusCode();
-				}
-			}
-			catch (HttpRequestException ex) when (ex.InnerException is TimeoutException)
-			{
-				attempt++;
-				if (attempt < _maxRetries)
-				{
-					_logger.LogWarning("Timeout on {Endpoint}, retrying...", endpoint);
-					await Task.Delay(_retryDelay * attempt);
-					continue;
-				}
-
-				throw new ExternalApiException(endpoint, "POST", 408, "Request timeout after retries")
-					.WithContext("Endpoint", endpoint)
-					.WithContext("Attempts", attempt);
-			}
-			catch (HttpRequestException ex)
-			{
-				_logger.LogError(ex, "HTTP error calling {Endpoint}", endpoint);
-				throw new ExternalApiException(endpoint, "POST", ex.StatusCode.HasValue ? (int)ex.StatusCode : 0,
-					ex.Message ?? "HTTP request failed")
-					.WithContext("Endpoint", endpoint)
-					.WithContext("StatusCode", ex.StatusCode?.ToString() ?? "None")
-					.WithContext("RequestBody", request);
-			}
-			catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
-			{
-				_logger.LogError(ex, "Timeout calling {Endpoint}", endpoint);
-				throw new ExternalApiException(endpoint, "POST", 408, "Request timeout")
-					.WithContext("Endpoint", endpoint);
-			}
-			catch (Exception ex)
-			{
-				_logger.LogError(ex, "Error calling {Endpoint}", endpoint);
-				throw new ExternalApiException(endpoint, ex);
-			}
-		}
-
-		throw new ExternalApiException(endpoint, "POST", 0, $"Failed to POST {endpoint} after {_maxRetries} attempts")
-			.WithContext("Endpoint", endpoint)
-			.WithContext("Attempts", _maxRetries);
+	private static bool IsTimeout(Exception ex)
+	{
+		return (ex is HttpRequestException || ex is TaskCanceledException) && ex.InnerException is TimeoutException;
 	}
 }
 
@@ -213,7 +216,23 @@ public sealed class ExternalApiConfig
 	public string BaseUrl { get; set; } = "";
 	public string ApiKey { get; set; } = "";
 	public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
+
+	/// <summary>
+	/// Total number of attempts per request, including the first one; 3 means one call plus up to two retries. Must be at least 1.
+	/// </summary>
 	public int MaxRetries { get; set; } = 3;
+
+	/// <summary>
+	/// Base wait between attempts. The wait before retry N is RetryBaseDelay x N (linear). Zero disables waiting; must not be negative.
+	/// </summary>
+	public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+	/// <summary>
+	/// When true, POST requests are retried on 5xx, 408 and timeouts like GET requests. Defaults to false because POST is not
+	/// idempotent; a retry can repeat a side effect the server already applied before the failure.
+	/// </summary>
+	public bool RetryPostRequests { get; set; } = false;
+
 	public bool LogRequests { get; set; } = true;
 	public bool LogResponses { get; set; } = false; // Be careful with sensitive data
 }
